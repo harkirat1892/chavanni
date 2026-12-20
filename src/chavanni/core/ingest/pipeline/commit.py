@@ -522,9 +522,9 @@ def commit_import(
         raise
 
     if review_id is not None:
-        from chavanni.core.extensions.review import _delete_staged
+        from chavanni.core.extensions.review import cleanup_terminal_staged
 
-        _delete_staged(conn, config, preview.file_sha256)
+        cleanup_terminal_staged(conn, config)
     return outcome.result
 
 

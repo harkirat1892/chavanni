@@ -1154,3 +1154,29 @@ def test_recovery_item_revives_on_resend(world: World) -> None:
         i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == item["id"]
     )
     assert item["status"] in ("needs_review", "needs_info")
+    # Deleting the staged bytes again and resending with the SAME retry key also revives it.
+    sha = next(
+        str(row["sha256"])
+        for row in world.conn.execute("SELECT sha256 FROM ext_staged_files")
+    )
+    delete_staged(world.cfg, sha)
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == item["id"]
+    )
+    assert item["status"] == "recovery"
+    r = client.post(
+        "/api/ext/statements",
+        json={"retry_key": "resend-2", "statement": _standard_statement()},
+        headers=headers,
+    )
+    assert r.status_code == 201 and r.json()["review_id"] == item["id"]
+    r = client.post(
+        "/api/ext/statements",
+        json={"retry_key": "resend-3", "statement": _standard_statement()},
+        headers=headers,
+    )
+    assert r.status_code == 201 and r.json()["status"] in ("staged", "needs_review")
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == item["id"]
+    )
+    assert item["status"] in ("needs_review", "needs_info")

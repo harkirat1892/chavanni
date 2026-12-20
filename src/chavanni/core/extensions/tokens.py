@@ -596,7 +596,13 @@ def revoke_token(conn: sqlite3.Connection, token_id: int) -> bool:
                 (now, int(row["legacy_mcp_token_id"])),
             )
         if row["extension_id"]:
-            _cancel_extension_work(conn, str(row["extension_id"]), now)
+            active = conn.execute(
+                "SELECT count(*) FROM extension_tokens WHERE extension_id = ? "
+                "AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+                (str(row["extension_id"]), now),
+            ).fetchone()[0]
+            if int(active) == 0:
+                _cancel_extension_work(conn, str(row["extension_id"]), now)
     return True
 
 

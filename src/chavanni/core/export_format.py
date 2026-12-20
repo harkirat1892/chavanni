@@ -305,8 +305,8 @@ LEFT_OUT_TABLES: dict[str, str] = {
         "Extension Bearer tokens are connection state; the encrypted full backup includes them."
     ),
     "ext_staged_files": (
-        "Staged submission bytes live under imports/staged; the encrypted full backup includes "
-        "the imports folder and the row is rebuilt for any staged file kept."
+        "Staged submission bytes live under <data>/staging for pending items; a restore or backup "
+        "that lacks them shows the item as needing recovery, and re-delivery revives it."
     ),
     "review_items": (
         "The Inbox To review queue is operational review state; the encrypted full backup "

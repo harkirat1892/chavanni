@@ -109,7 +109,7 @@ export const ExtensionCards: React.FC<ExtensionCardsProps> = ({
                 title="Dismiss"
                 disabled={busyId === card.id}
                 onClick={() => void dismiss(card.id)}
-                className="p-2 -m-1 rounded-[2px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)] disabled:opacity-50"
+                className="w-8 h-8 shrink-0 inline-flex items-center justify-center rounded-[2px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)] disabled:opacity-50"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>

@@ -5,6 +5,7 @@ import { ApiError, apiJson } from "../../lib/api";
 import {
   changeStatusLabel,
   changeTitle,
+  reviewStatusLabel,
   type ReviewItemDto,
 } from "../../lib/extensions";
 import type { ImportFileDto, UndoResult } from "../../lib/inbox";
@@ -41,6 +42,7 @@ export const InboxHistoryTab: React.FC<{
   const [rereadPassword, setRereadPassword] = useState("");
   const [rereadBusy, setRereadBusy] = useState(false);
   const [changes, setChanges] = useState<ReviewItemDto[]>([]);
+  const [statementHistory, setStatementHistory] = useState<ReviewItemDto[]>([]);
   const [changeBusy, setChangeBusy] = useState<number | null>(null);
   const [changeError, setChangeError] = useState<string | null>(null);
   const [confirmUndoId, setConfirmUndoId] = useState<number | null>(null);
@@ -48,10 +50,20 @@ export const InboxHistoryTab: React.FC<{
 
   const loadChanges = useCallback(async () => {
     try {
-      const res = await apiJson<{ items: ReviewItemDto[] }>(
-        "/api/inbox/review?include_history=true&kind=change_set"
+      const [changeRes, statementRes] = await Promise.all([
+        apiJson<{ items: ReviewItemDto[] }>(
+          "/api/inbox/review?include_history=true&kind=change_set"
+        ),
+        apiJson<{ items: ReviewItemDto[] }>(
+          "/api/inbox/review?include_history=true&kind=statement&origin=extension"
+        ),
+      ]);
+      setChanges(changeRes.items.filter((it) => it.status !== "needs_review"));
+      setStatementHistory(
+        statementRes.items.filter((it) =>
+          ["applied", "rejected", "withdrawn", "expired", "undone"].includes(it.status)
+        )
       );
-      setChanges(res.items.filter((it) => it.status !== "needs_review"));
       setChangeError(null);
     } catch {
       // The import history still works when the change list cannot be read.
@@ -272,6 +284,47 @@ export const InboxHistoryTab: React.FC<{
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {statementHistory.length > 0 && (
+        <div className="cv-card p-4 space-y-2.5">
+          <div>
+            <h2 className="text-[14px] font-semibold">Extension statement deliveries</h2>
+            <p className="text-[12px] text-[var(--cv-ink-muted)]">
+              Outcomes of statements sent by extensions; committed files also appear in the table
+              above.
+            </p>
+          </div>
+          <div className="overflow-x-auto border border-[var(--cv-rule)] rounded-[2px]" tabIndex={0}>
+            <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
+              <thead>
+                <tr>
+                  <th>Statement</th>
+                  <th>From</th>
+                  <th>Status</th>
+                  <th>Decided</th>
+                  <th>Receipt</th>
+                </tr>
+              </thead>
+              <tbody>
+                {statementHistory.map((it) => (
+                  <tr key={it.id}>
+                    <td className="font-semibold break-words">{it.filename || "Statement"}</td>
+                    <td>{it.extension_name}</td>
+                    <td>
+                      <span className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[11px] font-semibold">
+                        {reviewStatusLabel(it.status)}
+                      </span>
+                    </td>
+                    <td className="font-mono-code text-[11.5px]">
+                      {it.decided_at ? formatIstDate(it.decided_at) : "—"}
+                    </td>
+                    <td className="font-mono-code text-[11px]">{it.receipt_id || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
       {(changes.length > 0 || changeError) && (

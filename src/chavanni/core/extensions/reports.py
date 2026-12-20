@@ -62,7 +62,7 @@ def create_report(
         raise ReportError("A report needs a title.")
     attach_type = str(body.get("attach_type") or body.get("attach") or "page").strip().lower()
     if attach_type not in ATTACH_TYPES:
-        raise ReportError("attach_type must be holding, account, page or reconcile.")
+        raise ReportError("attach_type must be holding, account or page.")
     attach_id = body.get("attach_id")
     if attach_type in ("holding", "account") and attach_id is None:
         raise ReportError(f"A {attach_type} card needs attach_id.")

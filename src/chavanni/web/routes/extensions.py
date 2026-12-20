@@ -337,7 +337,9 @@ def ext_withdraw_receipt(receipt_id: str, request: Request) -> dict[str, Any]:
     with _real_db(request) as (conn, _cfg):
         identity = _ext_identity(request, conn)
         try:
-            return ext_review.withdraw_receipt(conn, identity.extension_id, receipt_id)
+            result = ext_review.withdraw_receipt(conn, identity.extension_id, receipt_id)
+            ext_review.cleanup_terminal_staged(conn, _cfg)
+            return result
         except ext_review.NotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ext_review.ReviewError as exc:
@@ -1125,8 +1127,14 @@ def settings_update_manifest(
         text = body.get("manifest_toml")
         if body.get("manifest_base64"):
             import base64
+            import binascii
 
-            text = base64.b64decode(str(body["manifest_base64"])).decode("utf-8")
+            try:
+                text = base64.b64decode(str(body["manifest_base64"])).decode("utf-8")
+            except (binascii.Error, UnicodeDecodeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400, detail="Manifest is not valid base64 UTF-8."
+                ) from exc
         if not text:
             raise HTTPException(status_code=400, detail="Send the manifest as manifest_toml.")
         try:

@@ -262,7 +262,7 @@ def _limit_error(conn: sqlite3.Connection, identity: ExtensionIdentity) -> str |
         )
     pending = conn.execute(
         "SELECT count(*) FROM review_items WHERE origin = 'extension' AND extension_id = ? "
-        "AND status IN ('needs_review', 'needs_info', 'recovery')",
+        "AND status IN ('needs_review', 'needs_info', 'failed', 'recovery')",
         (identity.extension_id,),
     ).fetchone()[0]
     if int(pending) >= int(limits["max_pending"]):
@@ -292,8 +292,33 @@ def _create_failed_receipt(
     rid = _new_receipt_id()
     now = _now()
     review_id = None
+    meta = dict(metadata or {})
+    refusal = str(meta.get("refusal") or "")
+    if refusal in ("limit", "staging"):
+        meta.setdefault("temporary", True)
     with write_tx(conn):
-        if create_review:
+        if create_review and refusal in ("limit", "size", "type", "staging"):
+            existing_failed = conn.execute(
+                "SELECT id FROM review_items WHERE kind = ? AND origin = 'extension' "
+                "AND extension_id = ? AND status = 'failed' "
+                "AND json_extract(summary, '$.refusal') = ? ORDER BY id LIMIT 1",
+                ("change_set" if kind == "change" else "statement", extension_id, refusal),
+            ).fetchone()
+            if existing_failed is not None:
+                review_id = int(existing_failed["id"])
+                conn.execute(
+                    "UPDATE review_items SET receipt_id = ?, filename = ?, summary = ?, "
+                    "staged_path = ?, updated_at = ? WHERE id = ?",
+                    (
+                        rid,
+                        filename,
+                        json.dumps({"parse_status": status, "error": error, "refusal": refusal}),
+                        staged_path,
+                        now,
+                        review_id,
+                    ),
+                )
+        if create_review and review_id is None:
             cur = conn.execute(
                 """
                 INSERT INTO review_items (
@@ -308,7 +333,7 @@ def _create_failed_receipt(
                     rid,
                     filename,
                     content_sha if kind != "change" else None,
-                    json.dumps({"parse_status": status, "error": error}),
+                    json.dumps({"parse_status": status, "error": error, "refusal": refusal}),
                     staged_path,
                     now,
                     now,
@@ -331,7 +356,7 @@ def _create_failed_receipt(
                 status,
                 "Could not accept this submission." if retry_key else "Could not accept this submission.",
                 error,
-                json.dumps(dict(metadata or {})),
+                json.dumps(meta),
                 now,
                 now,
                 expires_at,
@@ -370,6 +395,21 @@ def _existing_retry(
             "This retry key was already used with different content. Use a new retry key for a "
             "different file or proposal."
         )
+    meta = loads(row["metadata"], {})
+    if row["status"] == "failed" and isinstance(meta, dict) and meta.get("temporary"):
+        # A limit or disk-full refusal is retryable with the same key and content.
+        with write_tx(conn):
+            conn.execute("DELETE FROM ext_receipts WHERE id = ?", (row["id"],))
+            if row["review_id"] is not None:
+                still = conn.execute(
+                    "SELECT count(*) FROM ext_receipts WHERE review_id = ?", (row["review_id"],)
+                ).fetchone()[0]
+                if int(still) == 0:
+                    conn.execute(
+                        "DELETE FROM review_items WHERE id = ? AND status = 'failed'",
+                        (int(row["review_id"]),),
+                    )
+        return None
     return receipt_dto(row)
 
 
@@ -518,6 +558,68 @@ def _insert_receipt(
     )
 
 
+def _revive_existing_recovery(
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    extension_id: str,
+    retry_key: str,
+    raw: bytes,
+    filename: str,
+    content_type: str = "",
+) -> tuple[dict[str, Any], int] | None:
+    """Re-stage bytes for an existing same-key receipt whose staged file went missing."""
+    row = conn.execute(
+        "SELECT * FROM ext_receipts WHERE extension_id = ? AND retry_key = ?",
+        (extension_id, retry_key),
+    ).fetchone()
+    if row is None or row["review_id"] is None:
+        return None
+    item = conn.execute(
+        "SELECT * FROM review_items WHERE id = ?", (int(row["review_id"]),)
+    ).fetchone()
+    if item is None or item["kind"] != "statement":
+        return None
+    sha = sha256_hex(raw)
+    if str(item["sha256"] or "") != sha:
+        return None
+    missing = not staged_file_exists(config, sha)
+    if item["status"] != "recovery" and not (
+        item["status"] in ("needs_review", "needs_info") and missing
+    ):
+        return None
+    try:
+        staged = store_staged_bytes(config, raw, filename, content_type=content_type)
+    except StagingError:
+        return None
+    record_staged_file(conn, staged)
+    now = _now()
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE review_items SET status = 'needs_review', summary = ?, staged_path = ?, "
+            "filename = ?, updated_at = ? WHERE id = ?",
+            (
+                json.dumps({"parse_status": "pending"}),
+                staged.rel_path,
+                filename,
+                now,
+                int(item["id"]),
+            ),
+        )
+        conn.execute(
+            "UPDATE ext_receipts SET status = 'staged', status_detail = ?, error = NULL, "
+            "updated_at = ? WHERE id = ?",
+            ("Received and staged; parsing now.", now, row["id"]),
+        )
+    emit_event(
+        conn,
+        "file.staged",
+        extension_id=extension_id,
+        payload={"receipt_id": row["id"], "review_id": int(item["id"])},
+    )
+    return receipt_dto(_receipt(conn, row["id"])), int(item["id"])
+
+
 @_serialized
 def submit_file(
     conn: sqlite3.Connection,
@@ -543,6 +645,17 @@ def submit_file(
     sha = sha256_hex(raw)
     existing = _existing_retry(conn, identity.extension_id, key, sha)
     if existing is not None:
+        revived = _revive_existing_recovery(
+            conn,
+            config,
+            extension_id=identity.extension_id,
+            retry_key=key,
+            raw=raw,
+            filename=filename,
+            content_type=content_type,
+        )
+        if revived is not None:
+            return revived[0], revived[1], False
         return existing, None, False
     expiry = clean_expiry(expires_at)
     ext = get_extension(conn, identity.extension_id) or {}
@@ -562,6 +675,7 @@ def submit_file(
                 error=limit_reason,
                 filename=clean_name,
                 expires_at=expiry,
+                metadata={"refusal": "limit"},
                 supersedes=supersedes,
                 status="failed",
             ),
@@ -583,6 +697,7 @@ def submit_file(
                 error=reason,
                 filename=clean_name,
                 expires_at=expiry,
+                metadata={"refusal": "size" if "file limit" in reason else "type"},
                 supersedes=supersedes,
                 status="failed",
             ),
@@ -604,6 +719,7 @@ def submit_file(
                 error=reason,
                 filename=clean_name,
                 expires_at=expiry,
+                metadata={"refusal": "size" if "file limit" in reason else "type"},
                 supersedes=supersedes,
                 status="failed",
             ),
@@ -648,6 +764,7 @@ def submit_file(
                 error=str(exc),
                 filename=clean_name,
                 expires_at=expiry,
+                metadata={"refusal": "staging"},
                 supersedes=supersedes,
                 status="failed",
             ),
@@ -777,6 +894,17 @@ def submit_statement(
         raise ReviewError("A retry_key is required (1-200 characters).")
     existing = _existing_retry(conn, identity.extension_id, key, sha)
     if existing is not None:
+        revived = _revive_existing_recovery(
+            conn,
+            config,
+            extension_id=identity.extension_id,
+            retry_key=key,
+            raw=canonical,
+            filename="statement.json",
+            content_type="application/json",
+        )
+        if revived is not None:
+            return revived[0], revived[1], False
         return existing, None, False
     expiry = clean_expiry(expires_at)
     limit_reason = _limit_error(conn, identity)
@@ -791,6 +919,7 @@ def submit_statement(
                 error=limit_reason,
                 filename="statement.json",
                 expires_at=expiry,
+                metadata={"refusal": "limit"},
                 supersedes=supersedes,
             ),
             None,
@@ -813,28 +942,7 @@ def submit_statement(
                 error=reason,
                 filename="statement.json",
                 expires_at=expiry,
-                supersedes=supersedes,
-            ),
-            None,
-            True,
-        )
-    ext = get_extension(conn, identity.extension_id) or {}
-    limits = {**DEFAULT_LIMITS, **(ext.get("limits") or {})}
-    if len(canonical) > int(limits["max_file_bytes"]):
-        reason = (
-            f"The statement is {len(canonical)} bytes, above this extension's "
-            f"{limits['max_file_bytes']} byte file limit."
-        )
-        return (
-            _create_failed_receipt(
-                conn,
-                extension_id=identity.extension_id,
-                kind="statement",
-                retry_key=key,
-                content_sha=sha,
-                error=reason,
-                filename="statement.json",
-                expires_at=expiry,
+                metadata={"refusal": "size"},
                 supersedes=supersedes,
             ),
             None,
@@ -855,6 +963,7 @@ def submit_statement(
                 error=str(exc),
                 filename="statement.json",
                 expires_at=expiry,
+                metadata={"refusal": "staging"},
                 supersedes=supersedes,
             ),
             None,
@@ -1266,7 +1375,7 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
                 else:
                     _mark_statement_applied_in_tx(conn, review_id, applied_result)
     if applied_result is not None:
-        _delete_staged(conn, config, item["sha256"])
+        cleanup_terminal_staged(conn, config)
     return review_item_dto(conn, config, _review_row(conn, review_id))
 
 def _statement_detail_text(summary: Mapping[str, Any]) -> str:
@@ -1325,8 +1434,8 @@ def mark_manual_commit(
     """Called by the manual commit route once an import tied to a review item succeeds."""
     with write_tx(conn):
         _mark_statement_applied_in_tx(conn, review_id, result)
-        item = _review_row(conn, review_id)
-    _delete_staged(conn, config, item["sha256"])
+    cleanup_terminal_staged(conn, config)
+
 
 def link_manual_preview(
     conn: sqlite3.Connection,
@@ -1464,6 +1573,7 @@ def submit_change(
                 create_review=False,
                 expires_at=expiry,
                 supersedes=supersedes,
+                metadata={"refusal": "limit"},
             ),
             True,
         )
@@ -2148,8 +2258,7 @@ def reject_items(
                     extension_id=item["extension_id"],
                     payload={"review_id": rid, "reason": clean_reason or ""},
                 )
-        if item["sha256"]:
-            _delete_staged(conn, config, str(item["sha256"]))
+    cleanup_terminal_staged(conn, config)
     return count
 
 
@@ -2282,6 +2391,7 @@ def publish_report(
                 error=limit,
                 create_review=False,
                 expires_at=expiry,
+                metadata={"refusal": "limit"},
             ),
             True,
         )
