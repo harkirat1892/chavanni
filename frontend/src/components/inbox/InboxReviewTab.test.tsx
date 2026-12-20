@@ -153,6 +153,47 @@ describe("InboxReviewTab", () => {
     await waitFor(() => expect(onRefresh).toHaveBeenCalled());
   });
 
+  it("reverts a failed owner-choice refresh so the old preview cannot be applied blindly", async () => {
+    const chosen: ReviewItemDto = {
+      ...changeItem,
+      change: {
+        ...changeItem.change!,
+        requires_choice: false,
+        owner_choice_value: "SPLIT",
+        preview: { accounts: [], warnings: [], evidence_quotes: [] },
+      },
+    };
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ detail: "ledger changed" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <InboxReviewTab
+        s={s}
+        items={[chosen]}
+        pans={[]}
+        accounts={[]}
+        privacy={false}
+        onRefresh={vi.fn()}
+      />
+    );
+    const select = screen.getByLabelText("Is this a split or a bonus?") as HTMLSelectElement;
+    expect(select.value).toBe("SPLIT");
+    expect(
+      (screen.getByRole("button", { name: /Approve & apply/ }) as HTMLButtonElement).disabled
+    ).toBe(false);
+    fireEvent.change(select, { target: { value: "BONUS" } });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText(/ledger changed/)).toBeTruthy());
+    expect(select.value).toBe("SPLIT");
+    expect(
+      (screen.getByRole("button", { name: /Approve & apply/ }) as HTMLButtonElement).disabled
+    ).toBe(false);
+  });
+
   it("shows the hand-entry warning and monotonic units before and after", () => {
     const ready: ReviewItemDto = {
       ...changeItem,
