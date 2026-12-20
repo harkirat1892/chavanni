@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import type { Shortfall } from "../../lib/api";
 import { eventFormValues, type EventEditPayload, type EventFormValues } from "../../lib/eventEdit";
 import type { QualityLike } from "../../lib/quality";
 import { QualityUiContext } from "../common/QualityBadge";
+import { ExtensionCards } from "../extensions/ExtensionCards";
+import { OpenInboxReviewContext } from "../../lib/extensions";
 import { RightPanel } from "../shell/RightPanel";
 import { CorporateActions } from "./CorporateActions";
 import { CostEntryForm } from "./CostEntryForm";
@@ -114,6 +116,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const taxClassRef = useRef<HTMLDivElement | null>(null);
   const fmvRef = useRef<HTMLDivElement | null>(null);
   const [fmvEditSignal, setFmvEditSignal] = useState(0);
+  const openReview = useContext(OpenInboxReviewContext);
 
   useEffect(() => {
     setEditingEvId(null);
@@ -292,6 +295,19 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     >
       {detail && (
         <div className="space-y-4 text-[13px]">
+          {detail.review_id && (
+            <div className="p-2.5 rounded-[2px] border border-[var(--cv-accent)]/50 bg-[var(--cv-accent-soft)] text-[12px] flex flex-wrap items-center justify-between gap-2">
+              <span>A statement or change about this holding is waiting in To review.</span>
+              <button
+                type="button"
+                onClick={() => openReview(detail.review_id)}
+                className="font-semibold text-[var(--cv-accent)] hover:underline"
+              >
+                Open in To review →
+              </button>
+            </div>
+          )}
+
           <HoldingDetailSummary
             detail={detail}
             privacy={privacy}
@@ -332,6 +348,13 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               onOpenedBonusCredit?.();
             }}
             onChanged={onCorporateActionsChanged}
+          />
+
+          <ExtensionCards
+            attachType="holding"
+            attachId={detail.holding.instrument_id}
+            privacy={privacy}
+            compact
           />
 
           <HoldingDetailLots

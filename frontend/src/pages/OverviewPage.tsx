@@ -1,6 +1,7 @@
 import React from "react";
 import type { components } from "../api/schema";
 import type { OverviewNavigate } from "../lib/overview";
+import { ExtensionCards } from "../components/extensions/ExtensionCards";
 import { OverviewAllocation } from "../components/overview/OverviewAllocation";
 import { OverviewAllocationTable } from "../components/overview/OverviewAllocationTable";
 import { OverviewFreshness } from "../components/overview/OverviewFreshness";
@@ -80,6 +81,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           <OverviewTopHoldings data={data} privacy={privacy} themeKey={themeKey} onNavigate={onNavigate} />
           <OverviewMovers data={data} privacy={privacy} onNavigate={onNavigate} />
           <OverviewAllocationTable data={data} privacy={privacy} />
+          <ExtensionCards attachType="page" attachId="overview" privacy={privacy} />
           <OverviewRecentActivity data={data} privacy={privacy} onNavigate={onNavigate} />
         </div>
         <OverviewMarginNotes

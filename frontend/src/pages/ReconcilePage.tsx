@@ -1,7 +1,9 @@
 import { AlertTriangle, CheckCircle2, Upload } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import React, { useContext, useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { EmptyState } from "../components/common/EmptyState";
+import { ExtensionCards } from "../components/extensions/ExtensionCards";
+import { OpenInboxReviewContext } from "../lib/extensions";
 import { Money } from "../components/money/Money";
 import { sourceKindLabel } from "../lib/sourceLabels";
 
@@ -21,6 +23,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
   privacy,
   onFixOpeningLot,
 }) => {
+  const openReview = useContext(OpenInboxReviewContext);
   const [filter, setFilter] = useState<"all" | "mismatch" | "ok" | "compare">("all");
   const mismatchCount = rows.filter((r) => r.status === "mismatch").length;
   const compareCount = rows.filter((r) => r.status === "can't compare").length;
@@ -207,6 +210,8 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
             </div>
           )}
 
+          <ExtensionCards attachType="page" attachId="reconcile" privacy={privacy} />
+
           <div className="cv-card overflow-x-auto" tabIndex={0} aria-label="Reconcile statement balances">
             <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
               <thead>
@@ -227,7 +232,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                   <tr>
                     <td colSpan={9} className="text-center py-8 text-[var(--cv-ink-muted)]">
                       {rows.length === 0
-                        ? "No statements checked yet. Import a CAMS/KFintech mutual fund statement or a CDSL depository statement in Imports."
+                        ? "No statements checked yet. Import a CAMS/KFintech mutual fund statement or a CDSL depository statement in Inbox."
                         : "No rows match this filter."}
                     </td>
                   </tr>
@@ -306,16 +311,27 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                         <td className="num">
                           <Money value={r.reported_value} privacy={privacy} />
                         </td>
-                        <td className="whitespace-nowrap pr-2">
+                        <td className="whitespace-nowrap pr-2 space-y-1">
                           {isMismatch && (
                             <button
                               type="button"
                               onClick={() => onFixOpeningLot(r)}
-                              className="text-[12px] text-[var(--cv-accent)] font-semibold hover:underline whitespace-nowrap"
+                              className="block text-[12px] text-[var(--cv-accent)] font-semibold hover:underline whitespace-nowrap"
                             >
                               Inspect / fix →
                             </button>
                           )}
+                          {(r as { review_id?: number | null }).review_id ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openReview((r as { review_id?: number | null }).review_id ?? null)
+                              }
+                              className="block text-[12px] text-[var(--cv-accent)] font-semibold hover:underline whitespace-nowrap"
+                            >
+                              Pending in To review →
+                            </button>
+                          ) : null}
                         </td>
                       </tr>
                     );

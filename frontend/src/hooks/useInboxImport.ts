@@ -194,8 +194,12 @@ export function useInboxImport({
   onCommit,
   onBatchComplete,
   onRereadImport,
+  onReviewPreview,
   pans,
-}: Pick<InboxPageProps, "onPreview" | "onCommit" | "onBatchComplete" | "onRereadImport" | "pans">) {
+}: Pick<
+  InboxPageProps,
+  "onPreview" | "onCommit" | "onBatchComplete" | "onRereadImport" | "onReviewPreview" | "pans"
+>) {
   const [files, setFiles] = useState<File[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -297,7 +301,7 @@ export function useInboxImport({
         const current = item.preview;
         if (!current) continue;
         const fd = new FormData();
-        if (item.rereadImportId == null) {
+        if (item.rereadImportId == null && item.reviewId == null) {
           fd.append("file", item.file);
         }
         const pw = item.rereadImportId != null ? item.rereadPassword ?? password : password;
@@ -323,6 +327,8 @@ export function useInboxImport({
           const res =
             item.rereadImportId != null
               ? await onRereadImport(item.rereadImportId, fd)
+              : item.reviewId != null && onReviewPreview
+              ? await onReviewPreview(item.reviewId, fd)
               : await onPreview(fd);
           if (version !== previewStateVersionRef.current) return;
           patched[item.id] = res;
@@ -563,7 +569,9 @@ export function useInboxImport({
     choices: ReturnType<typeof choicesToSend>
   ) => {
     const fd = new FormData();
-    fd.append("file", target.file);
+    if (target.reviewId == null) {
+      fd.append("file", target.file);
+    }
     if (sourceKind) fd.append("source_kind", sourceKind);
     fd.append("mapping", JSON.stringify(mapping));
     if (Object.keys(choices.confs).length > 0) {
@@ -572,7 +580,10 @@ export function useInboxImport({
     if (Object.keys(choices.links).length > 0) {
       fd.append("account_overrides", JSON.stringify(choices.links));
     }
-    const res = await onPreview(fd);
+    const res =
+      target.reviewId != null && onReviewPreview
+        ? await onReviewPreview(target.reviewId, fd)
+        : await onPreview(fd);
     const filled = { panMap: {} as Record<string, string>, customPan: {} as Record<string, boolean> };
     for (const acc of res.unconfirmed_accounts) {
       const key = cardKey(acc);
@@ -686,7 +697,9 @@ export function useInboxImport({
         const otherCurrent = other.preview;
         if (!otherCurrent) continue;
         const fd = new FormData();
-        fd.append("file", other.file);
+        if (other.reviewId == null) {
+          fd.append("file", other.file);
+        }
         if (password) fd.append("password", password);
         if (sourceKind) fd.append("source_kind", sourceKind);
         const otherMapping = other.mapping ?? otherCurrent.column_mapping ?? null;
@@ -699,7 +712,10 @@ export function useInboxImport({
           fd.append("account_overrides", JSON.stringify(otherChoices.links));
         }
         try {
-          const otherRes = await onPreview(fd);
+          const otherRes =
+            other.reviewId != null && onReviewPreview
+              ? await onReviewPreview(other.reviewId, fd)
+              : await onPreview(fd);
           if (version !== previewStateVersionRef.current) throw new Error(stalePreviewMessage);
           setBatchItems((cur) =>
             cur.map((it) =>
@@ -978,6 +994,67 @@ export function useInboxImport({
     }
   };
 
+  const startReviewPreview = async (reviewId: number, reviewPassword = "") => {
+    if (!onReviewPreview) throw new Error("Preview is not available.");
+    bumpPreviewState();
+    const version = previewStateVersionRef.current;
+    setError(null);
+    setCommitResult(null);
+    setAccountErrors({});
+    setAccountOverrides({});
+    setConfirmLostEdits(false);
+    setStepText("Reading the staged statement…");
+    beginPreview();
+    try {
+      const fd = new FormData();
+      if (reviewPassword) fd.append("password", reviewPassword);
+      const res = await onReviewPreview(reviewId, fd);
+      const itemId = `review:${reviewId}`;
+      const fileName = res.filename || `statement-${reviewId}`;
+      const filledPanMap: Record<string, string> = {};
+      const filledCustom: Record<string, boolean> = {};
+      for (const acc of res.unconfirmed_accounts) {
+        const key = cardKey(acc);
+        const pan =
+          acc.owner_conflict || acc.owner_choice_required
+            ? ""
+            : acc.existing_pan ||
+              acc.detected_pan ||
+              (pans.length === 1 ? pans[0].pan : "");
+        filledPanMap[key] = pan;
+        if (pan && !pans.some((p) => p.pan === pan)) filledCustom[key] = true;
+      }
+      const target: BatchItem = {
+        id: itemId,
+        file: new File([], fileName),
+        fileName,
+        reviewId,
+        preview: res,
+        error: null,
+        conflictResolutions: initialConflictResolutions(res),
+        depositoryAnswers: {},
+        commitResult: null,
+        commitError: null,
+        answerNotice: null,
+        previewVersion: version,
+        mapping: null,
+      };
+      setBatchItems([target]);
+      setExpandedIds({ [itemId]: true });
+      setPanMap(filledPanMap);
+      setCustomPanAccounts(filledCustom);
+      setPreviewFocusTick((n) => n + 1);
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not read the statement.";
+      setError(msg);
+      throw err;
+    } finally {
+      endPreview();
+      setStepText(null);
+    }
+  };
+
   const handleCommit = async () => {
     const version = previewStateVersionRef.current;
     const hasOutdatedPreview = batchItems.some(
@@ -1080,7 +1157,7 @@ export function useInboxImport({
           const current = updated[i].preview;
           if (!current) continue;
           const fd = new FormData();
-          if (updated[i].rereadImportId == null) {
+          if (updated[i].rereadImportId == null && updated[i].reviewId == null) {
             fd.append("file", updated[i].file);
           }
           const pw =
@@ -1108,6 +1185,8 @@ export function useInboxImport({
           const res =
             updated[i].rereadImportId != null
               ? await onRereadImport(updated[i].rereadImportId!, fd)
+              : updated[i].reviewId != null && onReviewPreview
+              ? await onReviewPreview(updated[i].reviewId, fd)
               : await onPreview(fd);
           const carried = carryPreviewAnswers(updated[i], res);
           updated[i] = {
@@ -1378,6 +1457,7 @@ export function useInboxImport({
     handlePreview,
     previewWithMapping,
     startReread,
+    startReviewPreview,
     handleCommit,
     downloadCsvTemplate,
     mergedAccounts,

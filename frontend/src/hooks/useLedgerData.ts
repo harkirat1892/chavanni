@@ -5,6 +5,11 @@ import { ApiError, apiJson } from "../lib/api";
 import { createLatestOnly, type LatestOnly } from "../lib/dataHealth";
 import { ASSET_BUCKETS } from "../lib/buckets";
 import { currentFyIst } from "../lib/istDate";
+import type {
+  ExtensionsListResponse,
+  ExtensionDto,
+  ReviewListResponse,
+} from "../lib/extensions";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
@@ -64,6 +69,7 @@ type TabPayload =
       tab: "settings";
       settingsSummary: SettingsSummaryResponse;
       mcpTokens: McpTokenDto[];
+      extensions: ExtensionDto[];
       passkeys: PasskeyDto[];
       secretNames: string[];
       jobs: JobRunDto[];
@@ -228,19 +234,22 @@ async function fetchTabPayload(
     );
     return { tab: "overlap", data: ltRes };
   }
-  const [setSum, tokList, pkList, secList, jobList, sessList, recStatus] = await Promise.all([
-    apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
-    apiJson<McpTokenDto[]>("/api/settings/mcp-tokens", reqInit),
-    apiJson<PasskeyDto[]>("/api/settings/passkeys", reqInit),
-    apiJson<string[]>("/api/settings/secrets", reqInit),
-    apiJson<JobRunDto[]>("/api/jobs", reqInit),
-    apiJson<SessionDto[]>("/api/settings/sessions", reqInit),
-    apiJson<RecoveryKeyStatusDto>("/api/settings/recovery-key", reqInit),
-  ]);
+  const [setSum, tokList, pkList, secList, jobList, sessList, recStatus, extList] =
+    await Promise.all([
+      apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
+      apiJson<McpTokenDto[]>("/api/settings/mcp-tokens", reqInit),
+      apiJson<PasskeyDto[]>("/api/settings/passkeys", reqInit),
+      apiJson<string[]>("/api/settings/secrets", reqInit),
+      apiJson<JobRunDto[]>("/api/jobs", reqInit),
+      apiJson<SessionDto[]>("/api/settings/sessions", reqInit),
+      apiJson<RecoveryKeyStatusDto>("/api/settings/recovery-key", reqInit),
+      apiJson<ExtensionsListResponse>("/api/settings/extensions", reqInit),
+    ]);
   return {
     tab: "settings",
     settingsSummary: setSum,
     mcpTokens: tokList,
+    extensions: extList.extensions,
     passkeys: pkList,
     secretNames: secList,
     jobs: jobList,
@@ -295,6 +304,11 @@ export function useLedgerData({
   const [jobs, setJobs] = useState<JobRunDto[]>([]);
   const [settingsSummary, setSettingsSummary] = useState<SettingsSummaryResponse | null>(null);
   const [mcpTokens, setMcpTokens] = useState<McpTokenDto[]>([]);
+  const [extensions, setExtensions] = useState<ExtensionDto[]>([]);
+  const [inboxSummary, setInboxSummary] = useState<ReviewListResponse>({
+    items: [],
+    pending_count: 0,
+  });
   const [passkeys, setPasskeys] = useState<PasskeyDto[]>([]);
   const [sessions, setSessions] = useState<SessionDto[]>([]);
   const [recoveryKeyStatus, setRecoveryKeyStatus] = useState<RecoveryKeyStatusDto | null>(null);
@@ -427,6 +441,7 @@ export function useLedgerData({
         case "settings":
           setSettingsSummary(payload.settingsSummary);
           setMcpTokens(payload.mcpTokens);
+          setExtensions(payload.extensions);
           setPasskeys(payload.passkeys);
           setSecretNames(payload.secretNames);
           setJobs(payload.jobs);
@@ -513,6 +528,23 @@ export function useLedgerData({
 
   useEffect(() => {
     if (stateDataMode !== dataMode) return;
+    if (!auth?.authenticated || auth.scope !== "full") return;
+    let stopped = false;
+    const loadReview = async () => {
+      try {
+        const res = await apiJson<ReviewListResponse>("/api/inbox/summary");
+        if (!stopped) setInboxSummary(res);
+      } catch {
+        // The badge is optional context; pages still work when it cannot load.
+      }
+    };
+    void loadReview();
+    return () => {
+      stopped = true;
+    };
+  }, [auth?.authenticated, auth?.scope, dataEpoch]);
+
+  useEffect(() => {
     if (!auth?.authenticated || auth.scope !== "full") return;
     void loadHealth(dataEpoch).catch(() => {
       // The page shows an inline error when Data Health is the active tab.
@@ -1154,6 +1186,8 @@ export function useLedgerData({
     setJobs([]);
     setSettingsSummary(null);
     setMcpTokens([]);
+    setExtensions([]);
+    setInboxSummary({ items: [], pending_count: 0 });
     setPasskeys([]);
     setSessions([]);
     setRecoveryKeyStatus(null);
@@ -1406,6 +1440,7 @@ export function useLedgerData({
   let shownJobs = jobs;
   let shownSettingsSummary = settingsSummary;
   let shownMcpTokens = mcpTokens;
+  let shownExtensions = extensions;
   let shownPasskeys = passkeys;
   let shownSessions = sessions;
   let shownRecoveryKeyStatus = recoveryKeyStatus;
@@ -1445,6 +1480,7 @@ export function useLedgerData({
       case "settings":
         shownSettingsSummary = activePayload.settingsSummary;
         shownMcpTokens = activePayload.mcpTokens;
+        shownExtensions = activePayload.extensions;
         shownPasskeys = activePayload.passkeys;
         shownSecretNames = activePayload.secretNames;
         shownJobs = activePayload.jobs;
@@ -1472,6 +1508,7 @@ export function useLedgerData({
     shownJobs = [];
     shownSettingsSummary = null;
     shownMcpTokens = [];
+    shownExtensions = [];
     shownPasskeys = [];
     shownSessions = [];
     shownRecoveryKeyStatus = null;
@@ -1498,6 +1535,8 @@ export function useLedgerData({
     jobs: shownJobs,
     settingsSummary: shownSettingsSummary,
     mcpTokens: shownMcpTokens,
+    extensions: shownExtensions,
+    inboxSummary,
     passkeys: shownPasskeys,
     sessions: shownSessions,
     recoveryKeyStatus: shownRecoveryKeyStatus,

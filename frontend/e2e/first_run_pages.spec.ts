@@ -98,11 +98,11 @@ test("empty database: every page renders a neutral empty state", async ({ page }
   await expectMainReady(page);
   await expectNoTechnicalTerms(page);
 
-  await goTab(page, "Imports");
+  await goTab(page, "Inbox");
   await expectMainReady(page);
-  await page.getByRole("button", { name: /Import history \(0\)/ }).click();
+  await page.getByRole("button", { name: /^History \(/ }).click();
   await expectMainReady(page);
-  await page.getByRole("button", { name: "Auto-sync & backups" }).click();
+  await page.getByRole("button", { name: "Jobs" }).click();
   await expectMainReady(page);
   await expectNoTechnicalTerms(page);
 
@@ -123,7 +123,7 @@ test("empty database: every page renders a neutral empty state", async ({ page }
   await expectMainReady(page);
   await page.getByRole("button", { name: "Security & Secrets" }).click();
   await expectMainReady(page);
-  await page.getByRole("button", { name: "MCP & AI Agents" }).click();
+  await page.getByRole("button", { name: "Connections" }).click();
   await expectMainReady(page);
   await expectNoTechnicalTerms(page);
 });
@@ -158,9 +158,9 @@ test("one PAN: every page loads and Tax selects the only person automatically", 
   await expectMainReady(page);
   await expectNoTechnicalTerms(page);
 
-  await goTab(page, "Imports");
+  await goTab(page, "Inbox");
   await expectMainReady(page);
-  await page.getByRole("button", { name: /Import history \(1\)/ }).click();
+  await page.getByRole("button", { name: /^History \(/ }).click();
   await expect(page.getByRole("row", { name: /one-pan\.csv/ })).toBeVisible();
   await expectNoTechnicalTerms(page);
 
@@ -207,9 +207,9 @@ test("two PANs: every page loads and Tax keeps the family picker", async ({ page
   await expectMainReady(page);
   await expectNoTechnicalTerms(page);
 
-  await goTab(page, "Imports");
+  await goTab(page, "Inbox");
   await expectMainReady(page);
-  await page.getByRole("button", { name: /Import history \(/ }).click();
+  await page.getByRole("button", { name: /^History \(/ }).click();
   await expect(page.getByRole("row", { name: /cams_kfintech_family_cas\.pdf/ })).toBeVisible();
   await expectNoTechnicalTerms(page);
 
@@ -256,7 +256,7 @@ test("sample mode is separate, labelled on every page, opens in two tabs and lea
   expect(emptyServer.runCli(["--sample", "pans"])).not.toContain("No PANs yet");
   expect(fs.existsSync(path.join(emptyServer.temp.root, "data", "sample", "chavanni.db"))).toBe(true);
 
-  const pages = ["Holdings", "Quality", "Look-through", "Imports", "Reconcile", "Tax", "Settings", "Summary"];
+  const pages = ["Holdings", "Quality", "Look-through", "Inbox", "Reconcile", "Tax", "Settings", "Summary"];
   for (const button of pages) {
     await goTab(page, button);
     await expectMainReady(page);

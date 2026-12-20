@@ -2,13 +2,16 @@ import { Database, Lock, Network, Users } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
 import { SettingsFamilyTab } from "../components/settings/SettingsFamilyTab";
-import { SettingsMcpTab } from "../components/settings/SettingsMcpTab";
+import { SettingsConnectionsTab } from "../components/settings/SettingsConnectionsTab";
+import type {
+  ExtensionCreatedResponse,
+  ExtensionDto,
+  ManifestPreviewResponse,
+} from "../lib/extensions";
 import { SettingsSecurityTab } from "../components/settings/SettingsSecurityTab";
 import { SettingsSystemTab } from "../components/settings/SettingsSystemTab";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
-type McpTokenDto = components["schemas"]["McpTokenDto"];
-type McpTokenCreatedResponse = components["schemas"]["McpTokenCreatedResponse"];
 type PasskeyDto = components["schemas"]["PasskeyDto"];
 type SessionDto = components["schemas"]["SessionDto"];
 type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
@@ -19,7 +22,8 @@ type PreferencesUpdateResponse = components["schemas"]["PreferencesUpdateRespons
 
 export interface SettingsPageProps {
   summary: SettingsSummaryResponse | null;
-  mcpTokens: McpTokenDto[];
+  extensions: ExtensionDto[];
+  pendingReviewCount: number;
   passkeys: PasskeyDto[];
   sessions: SessionDto[];
   recoveryKeyStatus: RecoveryKeyStatusDto | null;
@@ -30,7 +34,7 @@ export interface SettingsPageProps {
   privacy: boolean;
   dataMode?: "real" | "sample";
   /** Open a specific tab when arriving from a Quality fix link. */
-  initialSubTab?: "family" | "system" | "security" | "mcp";
+  initialSubTab?: "family" | "system" | "security" | "connections";
   /** Scroll to and focus one account's link choice when arriving from Quality. */
   initialAccountId?: number | null;
   /** Focus the fund folio selector for this mutual fund when arriving from Quality. */
@@ -39,13 +43,14 @@ export interface SettingsPageProps {
     prefs: Record<string, string>,
     confirmBackupSecondDir?: boolean
   ) => Promise<PreferencesUpdateResponse>;
-  /** `expiresInDays` null = never expires; `panIds` null = every PAN. */
-  onCreateMcpToken: (
-    label: string,
-    expiresInDays: number | null,
-    panIds: string[] | null
-  ) => Promise<McpTokenCreatedResponse>;
-  onRevokeMcpToken: (id: number) => Promise<void>;
+  onPreviewManifest: (toml: string) => Promise<ManifestPreviewResponse>;
+  onCreateExtension: (body: Record<string, unknown>) => Promise<ExtensionCreatedResponse>;
+  onUpdateExtension: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  onUpdateExtensionManifest: (id: string, toml: string) => Promise<void>;
+  onResumeExtension: (id: string) => Promise<void>;
+  onRevokeExtension: (id: string) => Promise<void>;
+  onRevokeExtensionToken: (id: string, tokenId: number) => Promise<void>;
+  onInvokeExtensionAction: (id: string, actionId: string) => Promise<void>;
   onUpsertPan: (pan: string, label: string, isPrimary: boolean) => Promise<void>;
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
   onSetAccountLink: (
@@ -97,7 +102,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   initialAccountId,
   initialInstrumentId,
   summary,
-  mcpTokens,
+  extensions,
+  pendingReviewCount,
   passkeys,
   sessions,
   recoveryKeyStatus,
@@ -105,8 +111,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   pans,
   accounts,
   onUpdatePreferences,
-  onCreateMcpToken,
-  onRevokeMcpToken,
+  onPreviewManifest,
+  onCreateExtension,
+  onUpdateExtension,
+  onUpdateExtensionManifest,
+  onResumeExtension,
+  onRevokeExtension,
+  onRevokeExtensionToken,
+  onInvokeExtensionAction,
   onUpsertPan,
   onReassignAccountPan,
   onSetAccountLink,
@@ -123,26 +135,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onResetNotes,
   onRefresh,
 }) => {
-  const [subTab, setSubTab] = useState<"family" | "system" | "security" | "mcp">(
+  const [subTab, setSubTab] = useState<"family" | "system" | "security" | "connections">(
     initialSubTab ?? "family"
   );
-  const [tokenLabel, setTokenLabel] = useState("Remote Claude / Cursor");
-  const [createdToken, setCreatedToken] = useState<McpTokenCreatedResponse | null>(null);
-  // "" = never expires; otherwise a number of days. New tokens expire after 90 days unless changed.
-  const [tokenExpiry, setTokenExpiry] = useState("90");
-  // Empty = every PAN; otherwise the opaque ids of the PANs the token may read.
-  const [tokenPanIds, setTokenPanIds] = useState<string[]>([]);
   const [newRecoveryKey, setNewRecoveryKey] = useState<RecoveryKeyCreatedResponse | null>(null);
   const [issuedPasskeyRecoveryKey, setIssuedPasskeyRecoveryKey] = useState<string | null>(null);
   const [confirmRecoveryKey, setConfirmRecoveryKey] = useState(false);
   const [confirmSignOutOthers, setConfirmSignOutOthers] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [copyFailedKey, setCopyFailedKey] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   // Confirmations
-  const [confirmRevokeId, setConfirmRevokeId] = useState<number | null>(null);
   const [confirmPasskeyId, setConfirmPasskeyId] = useState<number | null>(null);
   const [confirmSecretName, setConfirmSecretName] = useState<string | null>(null);
 
@@ -178,18 +181,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   }, [summary]);
 
-  const copyText = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setCopyFailedKey(null);
-      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
-    } catch {
-      // Clipboard may be unavailable on plain HTTP; show a hint to copy by hand.
-      setCopiedKey(null);
-      setCopyFailedKey(key);
-    }
-  };
+
 
   const handleRegisterExtraPasskey = async () => {
     setBusy(true);
@@ -277,7 +269,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           type: "http",
           url: summary?.mcp_http_url || "https://chavanni.home.example.com/mcp",
           headers: {
-            Authorization: `Bearer ${createdToken?.token || "<PASTE_CHV_TOKEN>"}`,
+            Authorization: "Bearer <PASTE_CHV_TOKEN>",
           },
         },
       },
@@ -324,7 +316,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               ["family", "Family & PANs", Users],
               ["system", "Sync & Backups", Database],
               ["security", "Security & Secrets", Lock],
-              ["mcp", "MCP & AI Agents", Network],
+              ["connections", "Connections", Network],
             ] as const
           ).map(([id, lbl, Icon]) => (
             <button
@@ -334,11 +326,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 setSubTab(id);
                 setErrMsg(null);
                 setStatusMsg(null);
-                setConfirmRevokeId(null);
                 setConfirmPasskeyId(null);
                 setConfirmSecretName(null);
-                setCopiedKey(null);
-                setCopyFailedKey(null);
               }}
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-[2px] text-[13px] transition-colors ${
                 subTab === id
@@ -449,29 +438,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         />
       )}
 
-      {subTab === "mcp" && (
-        <SettingsMcpTab
+      {subTab === "connections" && (
+        <SettingsConnectionsTab
           summary={summary}
-          mcpTokens={mcpTokens}
+          extensions={extensions}
+          pendingCount={pendingReviewCount}
           pans={pans}
-          tokenLabel={tokenLabel}
-          setTokenLabel={setTokenLabel}
-          createdToken={createdToken}
-          setCreatedToken={setCreatedToken}
-          tokenExpiry={tokenExpiry}
-          setTokenExpiry={setTokenExpiry}
-          tokenPanIds={tokenPanIds}
-          setTokenPanIds={setTokenPanIds}
-          confirmRevokeId={confirmRevokeId}
-          setConfirmRevokeId={setConfirmRevokeId}
-          copiedKey={copiedKey}
-          copyFailedKey={copyFailedKey}
-          copyText={copyText}
           httpConfigSnippet={httpConfigSnippet}
           stdioConfigSnippet={stdioConfigSnippet}
-          onCreateMcpToken={onCreateMcpToken}
-          onRevokeMcpToken={onRevokeMcpToken}
           onUpdatePreferences={onUpdatePreferences}
+          onPreviewManifest={onPreviewManifest}
+          onCreateExtension={onCreateExtension}
+          onUpdateExtension={onUpdateExtension}
+          onUpdateExtensionManifest={onUpdateExtensionManifest}
+          onResumeExtension={onResumeExtension}
+          onRevokeExtension={onRevokeExtension}
+          onRevokeExtensionToken={onRevokeExtensionToken}
+          onInvokeExtensionAction={onInvokeExtensionAction}
+          onRefresh={onRefresh}
           setErrMsg={setErrMsg}
           setStatusMsg={setStatusMsg}
         />

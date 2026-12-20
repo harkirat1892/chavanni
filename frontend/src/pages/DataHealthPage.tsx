@@ -199,6 +199,15 @@ const ItemRow: React.FC<{
           />
         </div>
       )}
+      {(item as { review_id?: number | null }).review_id ? (
+        <div className="pt-0.5">
+          <LinkButton
+            path={`/inbox?tab=review&review=${(item as { review_id?: number | null }).review_id}`}
+            label="Pending in To review"
+            onNavigate={onNavigate}
+          />
+        </div>
+      ) : null}
       {suggestion && (
         <div className="pt-1 space-y-1.5">
           {!confirming ? (

@@ -1,7 +1,12 @@
-import { RotateCcw } from "lucide-react";
-import React, { useState } from "react";
-import { formatIst } from "../../lib/istDate";
-import { ApiError } from "../../lib/api";
+import { RotateCcw, Undo2 } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { formatIst, formatIstDate } from "../../lib/istDate";
+import { ApiError, apiJson } from "../../lib/api";
+import {
+  changeStatusLabel,
+  changeTitle,
+  type ReviewItemDto,
+} from "../../lib/extensions";
 import type { ImportFileDto, UndoResult } from "../../lib/inbox";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { InboxErrorBanner } from "./InboxErrorBanner";
@@ -21,7 +26,8 @@ export const InboxHistoryTab: React.FC<{
   imports: ImportFileDto[];
   onReverseImport: (importId: number) => Promise<UndoResult>;
   onShowUpload?: () => void;
-}> = ({ s, imports, onReverseImport, onShowUpload }) => {
+  onChanged?: () => Promise<void> | void;
+}> = ({ s, imports, onReverseImport, onShowUpload, onChanged }) => {
   const {
     error,
     setError,
@@ -34,6 +40,39 @@ export const InboxHistoryTab: React.FC<{
   const [rereadPromptId, setRereadPromptId] = useState<number | null>(null);
   const [rereadPassword, setRereadPassword] = useState("");
   const [rereadBusy, setRereadBusy] = useState(false);
+  const [changes, setChanges] = useState<ReviewItemDto[]>([]);
+  const [changeBusy, setChangeBusy] = useState<number | null>(null);
+  const [changeError, setChangeError] = useState<string | null>(null);
+
+  const loadChanges = useCallback(async () => {
+    try {
+      const res = await apiJson<{ items: ReviewItemDto[] }>(
+        "/api/inbox/review?include_history=true&kind=change_set"
+      );
+      setChanges(res.items.filter((it) => it.status !== "needs_review"));
+      setChangeError(null);
+    } catch {
+      // The import history still works when the change list cannot be read.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadChanges();
+  }, [loadChanges]);
+
+  const undoChange = async (id: number) => {
+    setChangeBusy(id);
+    setChangeError(null);
+    try {
+      await apiJson(`/api/inbox/review/${id}/undo`, { method: "POST" });
+      await loadChanges();
+      await onChanged?.();
+    } catch (err) {
+      setChangeError(err instanceof Error ? err.message : "Could not undo the change.");
+    } finally {
+      setChangeBusy(null);
+    }
+  };
 
   const doReread = async (impId: number, password?: string) => {
     setError(null);
@@ -229,6 +268,69 @@ export const InboxHistoryTab: React.FC<{
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {(changes.length > 0 || changeError) && (
+        <div className="cv-card p-4 space-y-2.5">
+          <div>
+            <h2 className="text-[14px] font-semibold">Extension change proposals</h2>
+            <p className="text-[12px] text-[var(--cv-ink-muted)]">
+              Applied proposals undo as one unit; rejected and expired ones stay for the record.
+            </p>
+          </div>
+          {changeError && (
+            <div role="alert" className="text-[12px] text-[var(--cv-error)]">
+              {changeError}
+            </div>
+          )}
+          <div className="overflow-x-auto border border-[var(--cv-rule)] rounded-[2px]" tabIndex={0}>
+            <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
+              <thead>
+                <tr>
+                  <th>Proposal</th>
+                  <th>From</th>
+                  <th>Status</th>
+                  <th>Decided</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {changes.map((c) => (
+                  <tr key={c.id}>
+                    <td className="font-semibold break-words">
+                      {c.change ? changeTitle(c.change) : `Change #${c.id}`}
+                    </td>
+                    <td>{c.extension_name}</td>
+                    <td>
+                      <span className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[11px] font-semibold">
+                        {c.change ? changeStatusLabel(c.change.status) : changeStatusLabel(c.status)}
+                      </span>
+                    </td>
+                    <td className="font-mono-code text-[11.5px]">
+                      {c.decided_at ? formatIstDate(c.decided_at) : "—"}
+                    </td>
+                    <td>
+                      {c.status === "applied" ? (
+                        <button
+                          type="button"
+                          disabled={changeBusy === c.id}
+                          onClick={() => void undoChange(c.id)}
+                          className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--cv-accent)] hover:underline disabled:opacity-50"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{changeBusy === c.id ? "Undoing…" : "Undo"}</span>
+                        </button>
+                      ) : (
+                        <span className="text-[var(--cv-ink-muted)]">
+                          {c.status === "rejected" ? "Rejected" : "—"}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

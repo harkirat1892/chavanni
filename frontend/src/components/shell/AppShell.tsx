@@ -96,7 +96,7 @@ const NAV_GROUPS: Array<{
   {
     title: "Operations",
     items: [
-      { id: "inbox", label: "Imports", shortLabel: "Imports", icon: Inbox },
+      { id: "inbox", label: "Inbox", shortLabel: "Inbox", icon: Inbox },
       { id: "reconcile", label: "Reconcile", shortLabel: "Reconcile", icon: ArrowLeftRight },
     ],
   },

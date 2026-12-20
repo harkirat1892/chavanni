@@ -1,4 +1,5 @@
 import type { components } from "../api/schema";
+import type { ReviewItemDto } from "./extensions";
 
 export type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 export type ImportFileDto = components["schemas"]["ImportFileDto"];
@@ -11,7 +12,7 @@ export type ScheduledJobDto = components["schemas"]["ScheduledJobDto"];
 export type ColumnMappingPlan = components["schemas"]["ColumnMappingPlanDto"];
 export type SavedColumnMapping = components["schemas"]["SavedColumnMappingDto"];
 
-export type InboxSubTab = "upload" | "history" | "jobs";
+export type InboxSubTab = "review" | "upload" | "history" | "jobs";
 
 export interface SupportedFormatDetail {
   name: string;
@@ -83,6 +84,8 @@ export interface BatchItem {
   id: string;
   file: File;
   fileName?: string;
+  /** Set when this preview comes from a durable Inbox → To review statement item. */
+  reviewId?: number | null;
   preview: ImportPreviewResponse | null;
   error: string | null;
   conflictResolutions: Record<number, string>;
@@ -252,7 +255,12 @@ export interface InboxPageProps {
   privacy: boolean;
   sampleMode?: boolean;
   onNavigateSettings?: () => void;
+  reviewItems?: ReviewItemDto[];
+  reviewFocusId?: number | null;
+  reviewPendingCount?: number;
   onPreview: (formData: FormData) => Promise<ImportPreviewResponse>;
+  onReviewPreview?: (reviewId: number, formData: FormData) => Promise<ImportPreviewResponse>;
+  onRefreshInbox?: () => Promise<void> | void;
   onRereadImport: (importId: number, formData: FormData) => Promise<ImportPreviewResponse>;
   onCommit: (
     previewToken: string,
