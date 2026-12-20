@@ -2,7 +2,7 @@
 
 Extensions run outside Chavanni and talk to it with a scoped token. **Core stays small:** a token only reads through scopes, and every file or change lands in **Inbox → To review** before it touches the ledger. Nothing runs inside Chavanni.
 
-First-party extensions and the small Python SDK live in [chavanni-extensions](https://github.com/shantanugoel/chavanni-extensions): push CLI/folder watcher, IMAP mail fetcher, Zerodha and Groww converters, and the rule-based corporate-action proposer.
+First-party extensions and the small Python SDK live in [chavanni-extensions](https://github.com/shantanugoel/chavanni-extensions): push CLI/folder watcher, IMAP mail fetcher, Zerodha and Groww converters, and the rule-based corporate-action proposer. They use the existing UI instead of separate extension screens: Connections renders each manifest's settings and action buttons (mail fetcher, corporate-action Check now), while deliveries and proposals appear in Inbox → To review, History and holding/page cards. Push and converters are CLI tools; no extra UI is needed.
 
 ## Connections and tokens
 

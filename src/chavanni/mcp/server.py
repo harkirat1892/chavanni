@@ -2267,16 +2267,10 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         """Propose a typed change set (corporate action, account link, ISIN map) for review."""
         from chavanni.core.extensions import review as ext_review
-        from chavanni.core.extensions.scopes import require_scope
 
         conn = connect_rw(cfg.db_path)
         try:
             identity = _write_identity(conn)
-            for op in operations or []:
-                if isinstance(op, dict):
-                    kind = str(op.get("kind") or "").strip().lower()
-                    if kind in ("corporate_action", "account_link", "isin_map"):
-                        require_scope(identity.scopes, f"propose:{kind}")
             body = {
                 "operations": operations,
                 "evidence": evidence,

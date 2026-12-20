@@ -19,7 +19,7 @@ from chavanni.core.extensions import changes as ext_changes
 from chavanni.core.extensions import reports as ext_reports
 from chavanni.core.extensions.manifest import DEFAULT_LIMITS
 from chavanni.core.extensions.manifest import ManifestError as _ManifestError
-from chavanni.core.extensions.scopes import scope_granted
+from chavanni.core.extensions.scopes import require_scope, scope_granted
 from chavanni.core.extensions.staging import (
     StagedFile,
     StagingError,
@@ -354,7 +354,9 @@ def _create_failed_receipt(
                 retry_key,
                 content_sha,
                 status,
-                "Could not accept this submission." if retry_key else "Could not accept this submission.",
+                "Could not accept this submission."
+                if retry_key
+                else "Could not accept this submission.",
                 error,
                 json.dumps(meta),
                 now,
@@ -424,9 +426,7 @@ def _withdraw_receipt_in_tx(
     if row["status"] == "withdrawn":
         return
     if row["status"] not in PENDING_RECEIPT_STATUSES:
-        raise ReviewError(
-            f"This submission is already {row['status']} and cannot be withdrawn."
-        )
+        raise ReviewError(f"This submission is already {row['status']} and cannot be withdrawn.")
     conn.execute(
         "UPDATE ext_receipts SET status = 'withdrawn', status_detail = ?, updated_at = ?, "
         "superseded_by = COALESCE(?, superseded_by) WHERE id = ?",
@@ -480,9 +480,7 @@ def _validate_supersede(
     return old
 
 
-def _file_dedup(
-    conn: sqlite3.Connection, sha: str
-) -> tuple[str, str] | None:
+def _file_dedup(conn: sqlite3.Connection, sha: str) -> tuple[str, str] | None:
     """Existing committed/rejected/undone state for a file hash across all routes."""
     imp = conn.execute(
         "SELECT id, status, filename FROM import_files WHERE sha256 = ? ORDER BY id DESC LIMIT 1",
@@ -731,10 +729,15 @@ def submit_file(
     dedup = _file_dedup(conn, sha)
     if dedup is not None and dedup[0] != "applied":
         status_value, detail = dedup
+        rid = _new_receipt_id()
         if old_to_supersede is not None:
             with write_tx(conn):
-                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
-        rid = _new_receipt_id()
+                _withdraw_receipt_in_tx(
+                    conn,
+                    old_to_supersede,
+                    superseded_by=rid,
+                    detail="Superseded by a new submission.",
+                )
         with write_tx(conn):
             _insert_receipt(
                 conn,
@@ -776,7 +779,12 @@ def submit_file(
         rid = _new_receipt_id()
         with write_tx(conn):
             if old_to_supersede is not None:
-                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
+                _withdraw_receipt_in_tx(
+                    conn,
+                    old_to_supersede,
+                    superseded_by=rid,
+                    detail="Superseded by a new submission.",
+                )
             _insert_receipt(
                 conn,
                 receipt_id=rid,
@@ -812,7 +820,12 @@ def submit_file(
                 metadata={"deduplicated": True},
             )
             if old_to_supersede is not None:
-                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
+                _withdraw_receipt_in_tx(
+                    conn,
+                    old_to_supersede,
+                    superseded_by=rid,
+                    detail="Superseded by a new submission.",
+                )
             if revived:
                 conn.execute(
                     "UPDATE review_items SET status = 'needs_review', summary = ?, "
@@ -832,7 +845,12 @@ def submit_file(
     now = _now()
     with write_tx(conn):
         if old_to_supersede is not None:
-            _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
+            _withdraw_receipt_in_tx(
+                conn,
+                old_to_supersede,
+                superseded_by=rid,
+                detail="Superseded by a new submission.",
+            )
         cur = conn.execute(
             """
             INSERT INTO review_items (
@@ -976,7 +994,12 @@ def submit_statement(
         rid = _new_receipt_id()
         with write_tx(conn):
             if old_to_supersede is not None:
-                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
+                _withdraw_receipt_in_tx(
+                    conn,
+                    old_to_supersede,
+                    superseded_by=rid,
+                    detail="Superseded by a new submission.",
+                )
             _insert_receipt(
                 conn,
                 receipt_id=rid,
@@ -1011,7 +1034,12 @@ def submit_statement(
                 metadata={"deduplicated": True},
             )
             if old_to_supersede is not None:
-                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
+                _withdraw_receipt_in_tx(
+                    conn,
+                    old_to_supersede,
+                    superseded_by=rid,
+                    detail="Superseded by a new submission.",
+                )
             if pending["status"] == "recovery":
                 conn.execute(
                     "UPDATE review_items SET status = 'needs_review', summary = ?, "
@@ -1032,7 +1060,12 @@ def submit_statement(
     rid = _new_receipt_id()
     with write_tx(conn):
         if old_to_supersede is not None:
-            _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
+            _withdraw_receipt_in_tx(
+                conn,
+                old_to_supersede,
+                superseded_by=rid,
+                detail="Superseded by a new submission.",
+            )
         cur = conn.execute(
             """
             INSERT INTO review_items (
@@ -1103,9 +1136,7 @@ def _may_close_review_item(
     conn: sqlite3.Connection, review_id: int, *, exclude_receipt_id: str | None = None
 ) -> bool:
     """A review item shared by producers closes only when its own decision or no receipt remains."""
-    item = conn.execute(
-        "SELECT origin FROM review_items WHERE id = ?", (review_id,)
-    ).fetchone()
+    item = conn.execute("SELECT origin FROM review_items WHERE id = ?", (review_id,)).fetchone()
     if item is None:
         return False
     if item["origin"] == "manual":
@@ -1173,7 +1204,9 @@ def _preview_review_keys(conn: sqlite3.Connection, prev: ImportPreview) -> dict[
     return {"instrument_ids": sorted(iids), "account_ids": sorted(aids)}
 
 
-def _statement_preview_summary(prev: ImportPreview, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+def _statement_preview_summary(
+    prev: ImportPreview, conn: sqlite3.Connection | None = None
+) -> dict[str, Any]:
     blockers: list[str] = []
     try:
         blockers = commit_blockers(prev)
@@ -1246,7 +1279,9 @@ def fail_review_parse(conn: sqlite3.Connection, review_id: int, message: str) ->
             "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? WHERE id = ?",
             (json.dumps(summary), _now(), review_id),
         )
-        _update_receipts_for_review(conn, review_id, "failed", "Could not read this statement.", error)
+        _update_receipts_for_review(
+            conn, review_id, "failed", "Could not read this statement.", error
+        )
 
 
 def _extension_auto_apply_allowed(
@@ -1261,10 +1296,7 @@ def _extension_auto_apply_allowed(
     if ext.get("trust_level") != "auto_clean":
         return False
     scopes = tuple(str(x) for x in (ext.get("scopes") or []))
-    if not (
-        scope_granted(scopes, "submit:files")
-        or scope_granted(scopes, "submit:statements")
-    ):
+    if not (scope_granted(scopes, "submit:files") or scope_granted(scopes, "submit:statements")):
         return False
     stamp = now or _now()
     token = conn.execute(
@@ -1319,15 +1351,15 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
                     "UPDATE review_items SET status = 'recovery', summary = ?, updated_at = ? WHERE id = ?",
                     (json.dumps(summary), now, review_id),
                 )
-                _update_receipts_for_review(conn, review_id, "needs_review", "Staged file missing; needs recovery.")
+                _update_receipts_for_review(
+                    conn, review_id, "needs_review", "Staged file missing; needs recovery."
+                )
         return review_item_dto(conn, config, _review_row(conn, review_id))
     filename = str(item["filename"] or "upload.dat")
     try:
         if item["source_kind"] == STANDARD_SOURCE_KIND:
             parsed = parse_standard_statement_bytes(raw)
-            prev = preview_statement(
-                conn, parsed, sha, filename, force_reparse=False
-            )
+            prev = preview_statement(conn, parsed, sha, filename, force_reparse=False)
         else:
             prev = preview_import_with_auto_unlock(conn, config, raw, filename, force_reparse=False)
     except PasswordRequiredError as exc:
@@ -1358,7 +1390,9 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
                 "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? WHERE id = ?",
                 (json.dumps(summary), now, review_id),
             )
-            _update_receipts_for_review(conn, review_id, "failed", "Could not read this statement.", message)
+            _update_receipts_for_review(
+                conn, review_id, "failed", "Could not read this statement.", message
+            )
             emit_event(
                 conn,
                 "file.failed",
@@ -1404,12 +1438,12 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
         with write_tx(conn):
             if _item_waiting(conn, review_id) and _extension_auto_apply_allowed(conn, ext_id):
                 try:
-                    applied_result = commit_import(
-                        conn, config, prev, raw, review_id=review_id
-                    )
+                    applied_result = commit_import(conn, config, prev, raw, review_id=review_id)
                 except Exception as exc:  # noqa: BLE001 - record the failure visibly for the owner
                     message = redact_text(str(exc))
-                    summary.update({"parse_status": "failed", "auto_apply_failed": True, "error": message})
+                    summary.update(
+                        {"parse_status": "failed", "auto_apply_failed": True, "error": message}
+                    )
                     conn.execute(
                         "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? "
                         "WHERE id = ? AND status IN ('needs_review', 'needs_info', 'failed')",
@@ -1427,6 +1461,7 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
     if applied_result is not None:
         cleanup_terminal_staged(conn, config)
     return review_item_dto(conn, config, _review_row(conn, review_id))
+
 
 def _statement_detail_text(summary: Mapping[str, Any]) -> str:
     if summary.get("parse_status") == "needs_password":
@@ -1448,7 +1483,8 @@ _COMMITTABLE_REVIEW_STATUSES = ("needs_review", "needs_info", "failed")
 def _assert_statement_review_committable(
     conn: sqlite3.Connection, review_id: int, file_sha256: str
 ) -> sqlite3.Row:
-    """Validate a review item inside the commit transaction (race-safe)."""
+    """Validate a review item inside the commit transaction (race-safe, including expiry)."""
+    expire_overdue(conn)
     row = conn.execute("SELECT * FROM review_items WHERE id = ?", (review_id,)).fetchone()
     if row is None or row["kind"] != "statement":
         raise IngestionError("This review item no longer exists.")
@@ -1458,15 +1494,11 @@ def _assert_statement_review_committable(
             f"This review item is already {status}. Refresh the Inbox or upload the file again."
         )
     if row["sha256"] and str(row["sha256"]) != file_sha256:
-        raise IngestionError(
-            "The staged file no longer matches this review item. Upload it again."
-        )
+        raise IngestionError("The staged file no longer matches this review item. Upload it again.")
     return row
 
 
-def _mark_statement_applied_in_tx(
-    conn: sqlite3.Connection, review_id: int, result: Any
-) -> None:
+def _mark_statement_applied_in_tx(conn: sqlite3.Connection, review_id: int, result: Any) -> None:
     now = _now()
     item = _review_row(conn, review_id)
     summary = loads(item["summary"], {})
@@ -1499,7 +1531,11 @@ def _mark_statement_applied_in_tx(
         conn,
         "import.committed",
         extension_id=item["extension_id"],
-        payload={"receipt_id": item["receipt_id"], "review_id": review_id, "import_file_id": result.import_file_id},
+        payload={
+            "receipt_id": item["receipt_id"],
+            "review_id": review_id,
+            "import_file_id": result.import_file_id,
+        },
     )
 
 
@@ -1598,7 +1634,11 @@ def submit_change(
     canonical_ops = body.get("operations")
     content_sha = hashlib.sha256(
         json.dumps(
-            {"operations": canonical_ops, "evidence": body.get("evidence"), "owner_choice": body.get("owner_choice")},
+            {
+                "operations": canonical_ops,
+                "evidence": body.get("evidence"),
+                "owner_choice": body.get("owner_choice"),
+            },
             sort_keys=True,
             separators=(",", ":"),
             default=str,
@@ -1618,6 +1658,8 @@ def submit_change(
                 "A corporate action without action_kind must declare an owner_choice at the top "
                 "of the change set."
             )
+        for required_scope in sorted(ext_changes.required_propose_scopes(ops, choice_spec)):
+            require_scope(identity.scopes, required_scope)
         evidence = ext_changes.verify_evidence(body.get("evidence"))
     except (ext_changes.ChangeError, _ManifestError) as exc:
         return (
@@ -1690,7 +1732,9 @@ def submit_change(
                 True,
             )
     producer = {"id": identity.extension_id, "version": identity.version}
-    ext_row = conn.execute("SELECT name FROM extensions WHERE id = ?", (identity.extension_id,)).fetchone()
+    ext_row = conn.execute(
+        "SELECT name FROM extensions WHERE id = ?", (identity.extension_id,)
+    ).fetchone()
     if ext_row is not None:
         producer["name"] = str(ext_row["name"])
     evidence.setdefault("producers", [])
@@ -1724,9 +1768,10 @@ def submit_change(
             if isinstance(d, dict)
         }
         for doc in evidence.get("documents", []):
-            if isinstance(doc, dict) and (
-                str(doc.get("name") or ""), str(doc.get("text") or "")
-            ) not in existing_docs:
+            if (
+                isinstance(doc, dict)
+                and (str(doc.get("name") or ""), str(doc.get("text") or "")) not in existing_docs
+            ):
                 documents.append(doc)
                 existing_docs.add((str(doc.get("name") or ""), str(doc.get("text") or "")))
         merged_quotes: list[dict[str, Any]] = []
@@ -1765,8 +1810,6 @@ def submit_change(
         merged["verified_against"] = "producer-supplied document"
         review_id = _change_set_review_id(conn, pending_row)
         with write_tx(conn):
-            if old_to_supersede is not None:
-                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
             conn.execute(
                 "UPDATE change_sets SET evidence = ?, updated_at = ? WHERE id = ?",
                 (json.dumps(merged, sort_keys=True), now, int(pending_row["id"])),
@@ -1785,10 +1828,21 @@ def submit_change(
                 supersedes=supersedes,
                 metadata={"change_set_id": int(pending_row["id"]), "merged": True},
             )
+            if old_to_supersede is not None:
+                _withdraw_receipt_in_tx(
+                    conn,
+                    old_to_supersede,
+                    superseded_by=rid,
+                    detail="Superseded by a new submission.",
+                )
         return receipt_dto(_receipt(conn, rid)), True
 
     # New proposal: validate with a simulation (rolled back) when no owner choice is pending.
-    preview: dict[str, Any] = {"accounts": [], "warnings": [], "evidence_quotes": evidence.get("quotes", [])}
+    preview: dict[str, Any] = {
+        "accounts": [],
+        "warnings": [],
+        "evidence_quotes": evidence.get("quotes", []),
+    }
     generation = ""
     if choice_spec is not None and not owner_value:
         preview.update(
@@ -1822,7 +1876,12 @@ def submit_change(
             )
     with write_tx(conn):
         if old_to_supersede is not None:
-            _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
+            _withdraw_receipt_in_tx(
+                conn,
+                old_to_supersede,
+                superseded_by=rid,
+                detail="Superseded by a new submission.",
+            )
         cur = conn.execute(
             """
             INSERT INTO review_items (
@@ -1832,7 +1891,12 @@ def submit_change(
             (
                 identity.extension_id,
                 rid,
-                json.dumps({"parse_status": "ready", "requires_choice": bool(choice_spec and not owner_value)}),
+                json.dumps(
+                    {
+                        "parse_status": "ready",
+                        "requires_choice": bool(choice_spec and not owner_value),
+                    }
+                ),
                 now,
                 now,
             ),
@@ -1912,6 +1976,12 @@ def _change_preview_dto(conn: sqlite3.Connection, change_set: sqlite3.Row) -> di
         "stale": stale,
         "preview": preview,
         "preview_generation": change_set["preview_generation"],
+        "preview_revision": ext_changes.preview_revision(
+            loads(change_set["operations"], []),
+            change_set["owner_choice_value"],
+            evidence,
+            str(change_set["preview_generation"] or ""),
+        ),
         "applied_ids": loads(change_set["applied_ids"], {}),
     }
 
@@ -1971,9 +2041,7 @@ def pending_review_index(conn: sqlite3.Connection) -> tuple[dict[int, int], dict
     return instruments, accounts
 
 
-def review_item_dto(
-    conn: sqlite3.Connection, config: Config, item: sqlite3.Row
-) -> dict[str, Any]:
+def review_item_dto(conn: sqlite3.Connection, config: Config, item: sqlite3.Row) -> dict[str, Any]:
     summary = loads(item["summary"], {})
     if not isinstance(summary, dict):
         summary = {}
@@ -2010,7 +2078,11 @@ def review_item_dto(
     if item["kind"] == "statement" and item["status"] in ("needs_review", "needs_info"):
         sha = str(item["sha256"] or "")
         if sha and not staged_file_exists(config, sha):
-            summary = {**summary, "parse_status": "recovery", "error": "The staged file is missing from disk."}
+            summary = {
+                **summary,
+                "parse_status": "recovery",
+                "error": "The staged file is missing from disk.",
+            }
             with write_tx(conn):
                 conn.execute(
                     "UPDATE review_items SET status = 'recovery', summary = ?, updated_at = ? WHERE id = ?",
@@ -2178,9 +2250,7 @@ def refresh_change_preview(
         generation = ""
     else:
         try:
-            preview, generation = ext_changes.simulate_preview(
-                conn, ops, value, evidence=evidence
-            )
+            preview, generation = ext_changes.simulate_preview(conn, ops, value, evidence=evidence)
         except (ext_changes.ChangeError, CorporateActionError, CorporateActionConflict) as exc:
             raise ReviewError(str(exc)) from exc
     now = _now()
@@ -2194,7 +2264,9 @@ def refresh_change_preview(
         if not isinstance(summary, dict):
             summary = {}
         summary["requires_choice"] = bool(choice_spec and not value)
-        summary["parse_status"] = "ready" if not summary.get("error") else summary.get("parse_status")
+        summary["parse_status"] = (
+            "ready" if not summary.get("error") else summary.get("parse_status")
+        )
         conn.execute(
             "UPDATE review_items SET summary = ?, status = 'needs_review', updated_at = ? WHERE id = ?",
             (json.dumps(summary), now, review_id),
@@ -2209,6 +2281,7 @@ def approve_change_item(
     review_id: int,
     *,
     owner_choice_value: str | None = None,
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     expire_overdue(conn)
     item = _review_row(conn, review_id)
@@ -2219,6 +2292,18 @@ def approve_change_item(
     cs = _change_set_for_item(conn, item)
     if cs is None:
         raise NotFound("Change proposal not found.")
+    if not expected_revision:
+        raise ReviewError("preview_revision is required. Refresh the preview and try again.")
+    stored_revision = ext_changes.preview_revision(
+        loads(cs["operations"], []),
+        cs["owner_choice_value"],
+        loads(cs["evidence"], {}),
+        str(cs["preview_generation"] or ""),
+    )
+    if expected_revision != stored_revision:
+        raise StalePreviewError(
+            "The preview changed since it was displayed. Refresh the preview before approving."
+        )
     choice_spec = loads(cs["owner_choice"], None)
     value = cs["owner_choice_value"]
     if owner_choice_value is not None:
@@ -2227,35 +2312,44 @@ def approve_change_item(
             o["value"] for o in choice_spec["options"]
         }:
             raise ReviewError("owner_choice_value must be one of the declared options.")
+        if not value or candidate != str(value).upper():
+            raise StalePreviewError(
+                "The owner choice changed. Refresh the preview for this choice before approving."
+            )
         value = candidate
     if choice_spec is not None and not value:
         raise ReviewError(f"Choose an answer first: {choice_spec.get('prompt', 'owner choice')}.")
     current = ext_changes.ledger_generation(conn)
     stored_generation = str(cs["preview_generation"] or "")
-    if value != cs["owner_choice_value"] or not stored_generation:
-        # A choice made with the approval still needs the same fresh simulation before it applies.
-        preview, generation = ext_changes.simulate_preview(
-            conn, loads(cs["operations"], []), value, evidence=loads(cs["evidence"], {})
-        )
-        now = _now()
-        with write_tx(conn):
-            conn.execute(
-                "UPDATE change_sets SET preview = ?, preview_generation = ?, owner_choice_value = ?, "
-                "updated_at = ? WHERE id = ?",
-                (json.dumps(preview, sort_keys=True), generation, value, now, int(cs["id"])),
-            )
-        stored_generation = generation
-        current = generation
-    elif stored_generation != current:
+    if not stored_generation or stored_generation != current:
         raise StalePreviewError(
             "The ledger changed since this preview was made. Refresh the preview before approving."
         )
     with write_tx(conn):
+        fresh = conn.execute("SELECT * FROM change_sets WHERE id = ?", (int(cs["id"]),)).fetchone()
+        if fresh is None or str(fresh["status"]) != "needs_review":
+            raise ReviewError("This proposal is no longer waiting for approval.")
+        fresh_revision = ext_changes.preview_revision(
+            loads(fresh["operations"], []),
+            fresh["owner_choice_value"],
+            loads(fresh["evidence"], {}),
+            str(fresh["preview_generation"] or ""),
+        )
+        if fresh_revision != expected_revision:
+            raise StalePreviewError(
+                "The preview changed while approving. Refresh the preview before approving."
+            )
         try:
             applied = ext_changes.apply_change_set_in_transaction(
-                conn, int(cs["id"]), expected_generation=current
+                conn, int(fresh["id"]), expected_generation=current
             )
-        except (ext_changes.ChangeError, CorporateActionError, CorporateActionConflict) as exc:
+        except ext_changes.ChangeError as exc:
+            if "ledger changed" in str(exc).lower():
+                raise StalePreviewError(
+                    "The ledger changed since this preview was made. Refresh the preview before approving."
+                ) from exc
+            raise ReviewError(str(exc)) from exc
+        except (CorporateActionError, CorporateActionConflict) as exc:
             raise ReviewError(str(exc)) from exc
         now = _now()
         conn.execute(
@@ -2268,15 +2362,12 @@ def approve_change_item(
             "applied",
             "Approved and applied as one change.",
         )
-        emitted = False
-        if not emitted:
-            emit_event(
-                conn,
-                "change.applied",
-                extension_id=item["extension_id"],
-                payload={"review_id": review_id, "change_set_id": int(cs["id"])},
-            )
-            emitted = True
+        emit_event(
+            conn,
+            "change.applied",
+            extension_id=item["extension_id"],
+            payload={"review_id": review_id, "change_set_id": int(cs["id"])},
+        )
     return {
         "review_id": review_id,
         "change_set_id": int(cs["id"]),
@@ -2307,7 +2398,9 @@ def reject_items(
             if cur.rowcount == 0:
                 continue
             count += 1
-            _update_receipts_for_review(conn, rid, "rejected", clean_reason or "Rejected by the owner.")
+            _update_receipts_for_review(
+                conn, rid, "rejected", clean_reason or "Rejected by the owner."
+            )
             conn.execute(
                 "UPDATE ext_receipts SET error = COALESCE(?, error) WHERE review_id = ? "
                 "AND status = 'rejected'",
@@ -2373,27 +2466,66 @@ def undo_applied_change(conn: sqlite3.Connection, config: Config, review_id: int
     return {"review_id": review_id, "change_set_id": int(cs["id"]), "status": "undone"}
 
 
+def bulk_statement_preview(
+    conn: sqlite3.Connection, config: Config, review_id: int
+) -> tuple[ImportPreview, bytes]:
+    """Server-side eligibility check shared by bulk approval and its UI rules."""
+    item = _review_row(conn, review_id)
+    if item["kind"] != "statement":
+        raise ReviewError(f"Item #{review_id} is not a statement.")
+    if item["status"] != "needs_review":
+        raise ReviewError(f"Item #{review_id} is {item['status']} and cannot be approved.")
+    summary = loads(item["summary"], {})
+    if not isinstance(summary, dict) or summary.get("parse_status") != "ready":
+        reason = (
+            str(summary.get("error") or summary.get("parse_status") or "unknown state")
+            if isinstance(summary, dict)
+            else "unknown state"
+        )
+        raise ReviewError(f"Item #{review_id} is not ready: {reason}")
+    if summary.get("clean") is not True:
+        raise ReviewError(f"Item #{review_id} is not a clean statement.")
+    prev, raw, _filename, _item = preview_statement_review_item(conn, config, review_id)
+    if prev.export_archive is not None:
+        raise ReviewError(f"Item #{review_id} is an archive and must be approved on its own.")
+    fresh = _statement_preview_summary(prev, conn)
+    if not fresh.get("clean") or fresh.get("parse_status") != "ready":
+        raise ReviewError(f"Item #{review_id} still needs answers or has duplicates/conflicts.")
+    return prev, raw
+
+
+def bulk_change_revision(conn: sqlite3.Connection, review_id: int) -> str:
+    """Server-side eligibility check for a bulk-approvable change; returns its preview revision."""
+    item = _review_row(conn, review_id)
+    if item["kind"] != "change_set":
+        raise ReviewError(f"Item #{review_id} is not a change proposal.")
+    if item["status"] != "needs_review":
+        raise ReviewError(f"Item #{review_id} is {item['status']} and cannot be approved.")
+    cs = _change_set_for_item(conn, item)
+    if cs is None:
+        raise NotFound("Change proposal not found.")
+    dto = _change_preview_dto(conn, cs)
+    if dto["requires_choice"]:
+        raise ReviewError(f"Item #{review_id} still needs an owner choice.")
+    if dto["stale"]:
+        raise ReviewError(f"Item #{review_id} has a stale preview; refresh it before approving.")
+    if dto["preview"].get("warnings"):
+        raise ReviewError(f"Item #{review_id} has warnings and must be reviewed on its own.")
+    quotes = dto["evidence"].get("quotes", []) if isinstance(dto["evidence"], dict) else []
+    if any(not isinstance(q, dict) or q.get("verified") is not True for q in quotes):
+        raise ReviewError(
+            f"Item #{review_id} has unverified evidence and must be reviewed on its own."
+        )
+    return str(dto["preview_revision"])
+
+
 def approve_statements_bulk(
     conn: sqlite3.Connection, config: Config, review_ids: list[int]
 ) -> dict[str, Any]:
     """Approve clean statement items in bulk (only items that parse clean with no questions)."""
     results = []
     for rid in review_ids:
-        item = _review_row(conn, rid)
-        if item["kind"] != "statement":
-            raise ReviewError(f"Item #{rid} is not a statement.")
-        if item["status"] not in ("needs_review",):
-            raise ReviewError(f"Item #{rid} is {item['status']} and cannot be approved.")
-        summary = loads(item["summary"], {})
-        if summary.get("parse_status") not in ("ready", "needs_review"):
-            raise ReviewError(f"Item #{rid} is not ready: {summary.get('error') or summary.get('parse_status')}")
-        prev, raw, filename, _item = preview_statement_review_item(conn, config, rid)
-        blockers = commit_blockers(prev)
-        if blockers or prev.conflict_count or prev.question_count:
-            raise ReviewError(
-                f"Item #{rid} still needs answers before it can be approved: "
-                + "; ".join(blockers[:3] or ["conflicts/questions need a decision"])
-            )
+        prev, raw = bulk_statement_preview(conn, config, rid)
         result = commit_import(conn, config, prev, raw, review_id=rid)
         results.append({"review_id": rid, "import_file_id": result.import_file_id})
     return {"approved": results}
@@ -2440,10 +2572,14 @@ def publish_report(
     if existing is not None:
         return existing, False
     link_receipt = body.get("link_receipt_id")
-    if link_receipt is not None and conn.execute(
-        "SELECT 1 FROM ext_receipts WHERE id = ? AND extension_id = ?",
-        (str(link_receipt), identity.extension_id),
-    ).fetchone() is None:
+    if (
+        link_receipt is not None
+        and conn.execute(
+            "SELECT 1 FROM ext_receipts WHERE id = ? AND extension_id = ?",
+            (str(link_receipt), identity.extension_id),
+        ).fetchone()
+        is None
+    ):
         return (
             _create_failed_receipt(
                 conn,
@@ -2526,11 +2662,11 @@ def _event_visible(
 ) -> bool:
     scopes = identity.scopes
     if event_type.startswith("file.") or event_type.startswith("import."):
-        return scope_granted(scopes, "submit:files") or scope_granted(
-            scopes, "submit:statements"
-        )
+        return scope_granted(scopes, "submit:files") or scope_granted(scopes, "submit:statements")
     if event_type.startswith("change."):
-        return any(scope_granted(scopes, f"propose:{k}") for k in ext_changes.SUPPORTED_OPERATION_KINDS) or scope_granted(scopes, "propose:*")
+        return any(
+            scope_granted(scopes, f"propose:{k}") for k in ext_changes.SUPPORTED_OPERATION_KINDS
+        ) or scope_granted(scopes, "propose:*")
     if event_type.startswith("settings."):
         return True
     if event_type == "reconcile.mismatch":
@@ -2640,9 +2776,7 @@ def list_events(
     return {"events": out, "next_cursor": next_cursor}
 
 
-def register_report_receipt(
-    conn: sqlite3.Connection, extension_id: str, receipt_id: str
-) -> None:
+def register_report_receipt(conn: sqlite3.Connection, extension_id: str, receipt_id: str) -> None:
     _ = conn, extension_id, receipt_id
 
 
@@ -2676,6 +2810,8 @@ __all__ = [
     "StalePreviewError",
     "approve_change_item",
     "approve_statements_bulk",
+    "bulk_change_revision",
+    "bulk_statement_preview",
     "clean_expiry",
     "expire_overdue",
     "get_receipt",
@@ -2714,9 +2850,7 @@ def stage_manual_preview(
 ) -> tuple[int, dict[str, Any]]:
     """Store bytes and create/refresh the review item under the staging lock."""
     staged = store_staged_bytes(config, raw, filename)
-    return link_manual_preview(
-        conn, config, staged, source_kind=source_kind, preview=preview
-    )
+    return link_manual_preview(conn, config, staged, source_kind=source_kind, preview=preview)
 
 
 def record_manual_staging(

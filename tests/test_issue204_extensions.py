@@ -97,6 +97,18 @@ def _ext_headers(reg: dict[str, Any], *, version: str | None = None) -> dict[str
     }
 
 
+def _approve_change(client: TestClient, review_id: int, **extra: Any):
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == review_id
+    )
+    change = item.get("change") or {}
+    body: dict[str, Any] = {"preview_revision": change.get("preview_revision")}
+    if change.get("owner_choice_value"):
+        body["owner_choice_value"] = change["owner_choice_value"]
+    body.update(extra)
+    return client.post(f"/api/inbox/review/{review_id}/approve", json=body, headers=ORIGIN)
+
+
 def _standard_statement(pan: str = PAN_A) -> dict[str, Any]:
     return {
         "format": "chavanni-statement",
@@ -475,7 +487,7 @@ def test_change_set_preview_warning_duplicate_apply_stale_and_undo(world: World)
 
     # A ledger change makes the preview stale and the approval is refused until refreshed.
     world.buy(world.acc_b, inst, "2020-02-01", "2", "300")
-    r = client.post(f"/api/inbox/review/{item['id']}/approve", json={}, headers=ORIGIN)
+    r = _approve_change(client, item["id"])
     assert r.status_code == 409 and r.json().get("stale") is True
     assert r.json()["item"]["change"]["stale"] is False
     # Refresh picks up the second account and warns nothing (statement/manual? manual origin rows
@@ -484,7 +496,7 @@ def test_change_set_preview_warning_duplicate_apply_stale_and_undo(world: World)
     assert r.status_code == 200
     accounts = r.json()["change"]["preview"]["accounts"]
     assert {a["account_id"] for a in accounts} == {world.acc_a, world.acc_b}
-    r = client.post(f"/api/inbox/review/{item['id']}/approve", json={}, headers=ORIGIN)
+    r = _approve_change(client, item["id"])
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "applied"
     lots = world.lots(inst)
@@ -560,7 +572,7 @@ def test_change_owner_choice_manual_entry_warning_and_reject(world: World) -> No
     item_id = r.json()["review_id"]
     item = next(i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == item_id)
     assert item["change"]["requires_choice"] is True
-    r = client.post(f"/api/inbox/review/{item_id}/approve", json={}, headers=ORIGIN)
+    r = _approve_change(client, item_id)
     assert r.status_code == 400 and "choose" in r.json()["detail"].lower()
     # Choose bonus; preview shows units up and the manual-entry warning.
     r = client.post(f"/api/inbox/review/{item_id}/refresh", json={"owner_choice_value": "BONUS"}, headers=ORIGIN)
@@ -968,7 +980,7 @@ def test_change_account_link_isin_map_and_review_links(world: World) -> None:
     )
     assert r.status_code == 201, r.text
     item_id = r.json()["review_id"]
-    r = client.post(f"/api/inbox/review/{item_id}/approve", json={}, headers=ORIGIN)
+    r = _approve_change(client, item_id)
     assert r.status_code == 200, r.text
     row = world.conn.execute(
         "SELECT holds_in_account_id FROM account_links WHERE account_id = ?", (broker,)
@@ -1011,7 +1023,7 @@ def test_change_account_link_isin_map_and_review_links(world: World) -> None:
     assert reconcile and reconcile[0]["review_id"] == item2
     r = client.post(f"/api/inbox/review/{item2}/undo", headers=ORIGIN)
     assert r.status_code == 400  # not applied yet
-    r = client.post(f"/api/inbox/review/{item2}/approve", json={}, headers=ORIGIN)
+    r = _approve_change(client, item2)
     assert r.status_code == 200, r.text
     links = world.conn.execute(
         "SELECT old_instrument_id, new_instrument_id FROM instrument_links WHERE undone_at IS NULL"
@@ -1307,3 +1319,292 @@ def test_task_token_intersects_current_scopes_and_needs_live_primary(world: Worl
     assert client.post(
         "/api/ext/read/get_holdings", json={}, headers=task_headers
     ).status_code == 401
+
+
+def test_isin_change_requires_isin_map_scope_after_normalization(world: World) -> None:
+    client = _client(world)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-01-10", "10", "1000")
+    corp = _register(
+        client,
+        manifest=None,
+        name="Corp Only",
+        scopes=["propose:corporate_action"],
+    )
+    headers = _ext_headers(corp)
+    direct = {
+        "retry_key": "bypass-1",
+        "operations": [
+            {
+                "kind": "corporate_action",
+                "instrument_id": inst,
+                "action_kind": "ISIN_CHANGE",
+                "ex_date": "2021-03-01",
+                "new_isin": "INE000A09998",
+            }
+        ],
+        "evidence": {},
+    }
+    r = client.post("/api/ext/changes", json=direct, headers=headers)
+    assert r.status_code == 403 and "propose:isin_map" in r.json()["detail"]
+    choice = {
+        **direct,
+        "retry_key": "bypass-2",
+        "operations": [
+            {
+                "kind": "corporate_action",
+                "instrument_id": inst,
+                "ex_date": "2021-03-01",
+                "ratio_num": "1",
+                "ratio_den": "1",
+                "choice_fields": {"ISIN_CHANGE": {"new_isin": "INE000A09998"}},
+            }
+        ],
+        "owner_choice": {
+            "id": "kind",
+            "prompt": "What happened?",
+            "options": [
+                {"value": "SPLIT", "label": "Split"},
+                {"value": "ISIN_CHANGE", "label": "ISIN change"},
+            ],
+        },
+    }
+    r = client.post("/api/ext/changes", json=choice, headers=headers)
+    assert r.status_code == 403 and "propose:isin_map" in r.json()["detail"]
+
+    isin_only = _register(
+        client, manifest=None, name="Isin Only", scopes=["propose:isin_map"]
+    )
+    r = client.post(
+        "/api/ext/changes",
+        json={
+            "retry_key": "isin-only-1",
+            "operations": [
+                {
+                    "kind": "isin_map",
+                    "old_instrument_id": inst,
+                    "new_isin": "INE000A09997",
+                    "ex_date": "2021-03-01",
+                }
+            ],
+            "evidence": {},
+        },
+        headers=_ext_headers(isin_only),
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["status"] == "needs_review"
+
+
+def test_identical_change_supersede_keeps_replacement_pending(world: World) -> None:
+    client = _client(world)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-01-10", "10", "1000")
+    reg = _register(
+        client, manifest=None, name="Supersede Change", scopes=["propose:corporate_action"]
+    )
+    headers = _ext_headers(reg)
+    body = {
+        "retry_key": "chg-same-1",
+        "operations": [
+            {
+                "kind": "corporate_action",
+                "instrument_id": inst,
+                "action_kind": "SPLIT",
+                "ex_date": "2021-03-01",
+                "ratio_num": "2",
+                "ratio_den": "1",
+            }
+        ],
+        "evidence": {},
+    }
+    r = client.post("/api/ext/changes", json=body, headers=headers)
+    assert r.status_code == 201, r.text
+    old = r.json()
+    review_id = old["review_id"]
+    r = client.post(
+        "/api/ext/changes",
+        json={**body, "retry_key": "chg-same-2", "supersedes": old["id"]},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    new = r.json()
+    assert new["review_id"] == review_id and new["status"] == "needs_review"
+    old_item = client.get(f"/api/ext/receipts/{old['id']}", headers=headers).json()
+    assert old_item["status"] == "withdrawn" and old_item["superseded_by"] == new["id"]
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == review_id
+    )
+    assert item["status"] == "needs_review" and item["change"]["status"] == "needs_review"
+
+
+def test_owner_choice_approval_binds_to_displayed_preview_revision(world: World) -> None:
+    client = _client(world)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-01-10", "10", "1000")
+    reg = _register(
+        client, manifest=None, name="Choice Sync", scopes=["propose:corporate_action"]
+    )
+    headers = _ext_headers(reg)
+    r = client.post(
+        "/api/ext/changes",
+        json={
+            "retry_key": "rev-choice",
+            "operations": [
+                {
+                    "kind": "corporate_action",
+                    "instrument_id": inst,
+                    "ex_date": "2021-03-01",
+                    "ratio_num": "2",
+                    "ratio_den": "1",
+                }
+            ],
+            "evidence": {},
+            "owner_choice": {
+                "id": "kind",
+                "prompt": "Split or bonus?",
+                "options": [
+                    {"value": "SPLIT", "label": "Split"},
+                    {"value": "BONUS", "label": "Bonus"},
+                ],
+            },
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    item_id = r.json()["review_id"]
+    split = client.post(
+        f"/api/inbox/review/{item_id}/refresh",
+        json={"owner_choice_value": "SPLIT"},
+        headers=ORIGIN,
+    )
+    assert split.status_code == 200
+    split_rev = split.json()["change"]["preview_revision"]
+    bonus = client.post(
+        f"/api/inbox/review/{item_id}/refresh",
+        json={"owner_choice_value": "BONUS"},
+        headers=ORIGIN,
+    )
+    assert bonus.status_code == 200
+    bonus_rev = bonus.json()["change"]["preview_revision"]
+    assert split_rev != bonus_rev
+    stale = client.post(
+        f"/api/inbox/review/{item_id}/approve",
+        json={"preview_revision": split_rev, "owner_choice_value": "SPLIT"},
+        headers=ORIGIN,
+    )
+    assert stale.status_code == 409 and stale.json().get("stale") is True
+    ok = client.post(
+        f"/api/inbox/review/{item_id}/approve",
+        json={"preview_revision": bonus_rev, "owner_choice_value": "BONUS"},
+        headers=ORIGIN,
+    )
+    assert ok.status_code == 200 and ok.json()["status"] == "applied"
+
+
+def test_expired_statement_review_cannot_commit_preview_token(world: World) -> None:
+    client = _client(world)
+    reg = _register(client, manifest=None, name="Expiry Commit", scopes=["submit:files"])
+    headers = _ext_headers(reg)
+    csv_bytes = Path("tests/fixtures/chavanni_universal.csv").read_bytes()
+    r = client.post(
+        "/api/ext/files",
+        files={"file": ("universal.csv", csv_bytes, "text/csv")},
+        data={"retry_key": "expire-commit-1"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    receipt_id = r.json()["id"]
+    review_id = r.json()["review_id"]
+    prev = client.post(f"/api/inbox/review/{review_id}/preview", json={}, headers=ORIGIN)
+    assert prev.status_code == 200
+    token = prev.json()["preview_token"]
+    with write_tx(world.conn):
+        world.conn.execute(
+            "UPDATE ext_receipts SET expires_at = '2020-01-01T00:00:00+00:00' WHERE id = ?",
+            (receipt_id,),
+        )
+    r = client.post("/api/imports/commit", json={"preview_token": token}, headers=ORIGIN)
+    assert r.status_code == 400
+    assert client.get("/api/imports").json() == []
+    assert client.get(f"/api/ext/receipts/{receipt_id}", headers=headers).json()["status"] == "expired"
+    inbox = client.get("/api/inbox/review?include_history=true").json()["items"]
+    item = next(i for i in inbox if i["id"] == review_id)
+    assert item["status"] == "expired"
+
+
+def test_removed_action_is_cancelled_and_missing_action_is_not_claimed(world: World) -> None:
+    client = _client(world)
+    reg = _register(client)
+    headers = _ext_headers(reg)
+    ext_id = reg["extension"]["id"]
+    r = client.post(f"/api/settings/extensions/{ext_id}/actions/sync_later", json={}, headers=ORIGIN)
+    assert r.status_code == 200
+    inv_id = r.json()["id"]
+    without_sync = MANIFEST.replace(
+        '''[[actions]]
+id = "sync_later"
+label = "Sync later"
+when_offline = "queue"
+''',
+        "",
+    )
+    r = client.put(
+        f"/api/settings/extensions/{ext_id}/manifest",
+        json={"manifest_toml": without_sync},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    inv = next(
+        i for i in client.get("/api/settings/extensions").json()["extensions"][0]["invocations"]
+        if i["id"] == inv_id
+    )
+    assert inv["status"] == "failed" and "removed" in (inv["error"] or "").lower()
+    assert client.get("/api/ext/actions/next?wait=0", headers=headers).json()["invocation"] is None
+
+
+def test_bulk_approve_rejects_unverified_change_evidence(world: World) -> None:
+    client = _client(world)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-01-10", "10", "1000")
+    reg = _register(
+        client, manifest=None, name="Bulk Check", scopes=["propose:corporate_action"]
+    )
+    headers = _ext_headers(reg)
+    r = client.post(
+        "/api/ext/changes",
+        json={
+            "retry_key": "bulk-unverified",
+            "operations": [
+                {
+                    "kind": "corporate_action",
+                    "instrument_id": inst,
+                    "action_kind": "SPLIT",
+                    "ex_date": "2021-03-01",
+                    "ratio_num": "2",
+                    "ratio_den": "1",
+                }
+            ],
+            "evidence": {
+                "documents": [{"name": "notice", "text": "A split was approved."}],
+                "quotes": [{"document": "notice", "text": "not in the document"}],
+            },
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    item = next(
+        i
+        for i in client.get("/api/inbox/review").json()["items"]
+        if i["id"] == r.json()["review_id"]
+    )
+    revision = item["change"]["preview_revision"]
+    r = client.post(
+        "/api/inbox/review/bulk-approve",
+        json={"ids": [item["id"]], "revisions": {str(item["id"]): revision}},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200
+    assert r.json()["approved"] == []
+    assert r.json()["errors"]
+    message = r.json()["errors"][0]["error"].lower()
+    assert "must be reviewed" in message or "unverified" in message

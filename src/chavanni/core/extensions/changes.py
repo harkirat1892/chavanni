@@ -214,6 +214,53 @@ def normalize_operations(
     return out
 
 
+def required_propose_scopes(
+    ops: Sequence[Mapping[str, Any]], choice_spec: Mapping[str, Any] | None = None
+) -> set[str]:
+    """Every propose scope a normalized change set may need, including owner-choice outcomes."""
+    scopes: set[str] = set()
+    options = {
+        str(o.get("value") or "").upper()
+        for o in (choice_spec or {}).get("options", [])
+        if isinstance(o, Mapping)
+    }
+    for op in ops:
+        kind = str(op.get("kind") or "")
+        if kind == "isin_map":
+            scopes.add("propose:isin_map")
+        elif kind == "account_link":
+            scopes.add("propose:account_link")
+        elif kind == "corporate_action":
+            alternatives = {str(op.get("action_kind") or "").upper()}
+            if alternatives & {"$CHOICE", "OWNER_CHOICE"}:
+                alternatives.update(options)
+            if isinstance(op.get("choice_fields"), Mapping):
+                alternatives.update(str(k).upper() for k in op["choice_fields"])
+            if "ISIN_CHANGE" in alternatives:
+                scopes.add("propose:isin_map")
+            if alternatives - {"ISIN_CHANGE", "$CHOICE", "OWNER_CHOICE", ""}:
+                scopes.add("propose:corporate_action")
+    return scopes
+
+
+def preview_revision(
+    ops: Sequence[Mapping[str, Any]],
+    owner_choice_value: str | None,
+    evidence: Mapping[str, Any],
+    generation: str,
+) -> str:
+    """The exact preview revision an owner approves: operations + choice + evidence + generation."""
+    payload = {
+        "operations": list(ops),
+        "owner_choice_value": owner_choice_value or "",
+        "evidence": dict(evidence),
+        "generation": str(generation or ""),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+
+
 def _draft_from_op(
     op: Mapping[str, Any], owner_choice_value: str | None
 ) -> corp_actions.ActionDraft:

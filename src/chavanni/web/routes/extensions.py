@@ -40,7 +40,6 @@ from chavanni.core.extensions.scopes import (
 from chavanni.core.extensions.tokens import ExtensionIdentity
 from chavanni.core.ingest.models import IngestionError, PasswordRequiredError
 from chavanni.core.ingest.pipeline.commit import commit_import
-from chavanni.core.ingest.pipeline.common import commit_blockers
 from chavanni.core.ingest.standard_statement import (
     statement_json_schema,
 )
@@ -275,10 +274,6 @@ def ext_submit_change(
                     status_code=400,
                     detail=f"Unsupported change kind '{kind}'. Supported: {', '.join(PROPOSE_KINDS)}.",
                 )
-            _require_scope(identity, f"propose:{kind}")
-        if not kinds:
-            # Let submit_change produce the user-friendly validation receipt.
-            _require_scope(identity, "propose:corporate_action")
         key = str(body.get("retry_key") or request.headers.get("idempotency-key") or "")
         try:
             receipt, _created = ext_review.submit_change(
@@ -290,6 +285,8 @@ def ext_submit_change(
                 expires_at=body.get("expires_at"),
                 supersedes=body.get("supersedes"),
             )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ext_review.RetryKeyConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ext_review.ReviewError as exc:
@@ -825,6 +822,7 @@ def inbox_review_approve(
                     cfg,
                     review_id,
                     owner_choice_value=body.get("owner_choice_value"),
+                    expected_revision=body.get("preview_revision"),
                 )
             except ext_review.StalePreviewError as exc:
                 fresh = None
@@ -920,6 +918,11 @@ def inbox_review_bulk_approve(
         ids = body.get("ids") or []
         if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
             raise HTTPException(status_code=400, detail="ids must be a list of item numbers.")
+        revisions = body.get("revisions") or {}
+        if not isinstance(revisions, dict):
+            raise HTTPException(
+                status_code=400, detail="revisions must map review ids to preview revisions."
+            )
         approved: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         for rid in ids:
@@ -929,27 +932,28 @@ def inbox_review_bulk_approve(
                 continue
             try:
                 if row["kind"] == "change_set":
-                    res = ext_review.approve_change_item(conn, cfg, rid)
+                    current_revision = ext_review.bulk_change_revision(conn, rid)
+                    expected = revisions.get(str(rid)) or revisions.get(rid)
+                    if expected is not None and str(expected) != current_revision:
+                        raise ext_review.StalePreviewError(
+                            "The preview changed since it was displayed. Refresh before approving."
+                        )
+                    res = ext_review.approve_change_item(
+                        conn,
+                        cfg,
+                        rid,
+                        expected_revision=str(expected or current_revision),
+                    )
                     approved.append({"id": rid, "kind": "change_set", **res})
                 else:
-                    item = ext_review.review_item_dto(conn, cfg, row)
-                    summary = item["summary"]
-                    if summary.get("parse_status") == "needs_password":
-                        raise ext_review.ReviewError("Needs the statement password first.")
-                    prev, raw, _fname, _it = ext_review.preview_statement_review_item(
-                        conn, cfg, rid
-                    )
-                    blockers = commit_blockers(prev)
-                    if blockers or prev.conflict_count or prev.question_count:
-                        raise ext_review.ReviewError(
-                            "Still needs answers: "
-                            + "; ".join(blockers[:3] or ["conflicts or questions"])
-                        )
+                    prev, raw = ext_review.bulk_statement_preview(conn, cfg, rid)
                     result = commit_import(conn, cfg, prev, raw, review_id=rid)
                     approved.append(
                         {"id": rid, "kind": "statement", "import_file_id": result.import_file_id}
                     )
-            except (ext_review.ReviewError, IngestionError, ValueError) as exc:
+            except ext_review.StalePreviewError as exc:
+                errors.append({"id": rid, "error": str(exc), "stale": True})
+            except (ext_review.ReviewError, IngestionError, ValueError, PermissionError) as exc:
                 errors.append({"id": rid, "error": redact_text(str(exc))})
         return {"approved": approved, "errors": errors}
 

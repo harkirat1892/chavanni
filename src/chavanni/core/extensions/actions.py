@@ -13,6 +13,7 @@ from chavanni.core.extensions.tokens import (
     create_task_token,
     emit_event,
     get_extension,
+    intersect_scopes,
     loads,
 )
 
@@ -199,14 +200,26 @@ def claim_next_action(
         if cur.rowcount == 0:
             return None
         action_id = str(row["action_id"])
-        action_spec = actions.get(action_id) or {}
+        action_spec = actions.get(action_id)
+        if action_spec is None:
+            conn.execute(
+                "UPDATE ext_action_invocations SET status = 'failed', error = ?, updated_at = ?, "
+                "completed_at = ? WHERE id = ?",
+                (
+                    "This action is no longer declared by the extension manifest.",
+                    now,
+                    now,
+                    row["id"],
+                ),
+            )
+            return None
         declared_scopes = action_spec.get("scopes") or []
-        approved = set(identity.scopes)
-        task_scopes = [
-            s for s in declared_scopes if s in approved or (s.split(":", 1)[0] + ":*") in approved
-        ]
-        if not declared_scopes:
-            task_scopes = list(identity.scopes)
+        task_scopes = list(
+            intersect_scopes(
+                declared_scopes if declared_scopes else identity.scopes,
+                identity.scopes,
+            )
+        )
         task_token, _prefix = create_task_token(
             conn,
             extension_id=identity.extension_id,

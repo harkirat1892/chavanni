@@ -285,14 +285,18 @@ export const InboxReviewTab: React.FC<{
     }
   };
 
-  const approveChange = async (item: ReviewItemDto) => {
+  const approveChange = async (item: ReviewItemDto, choiceValue: string) => {
     setBusy(`approve-${item.id}`);
     setLocalError(null);
     try {
+      const body: Record<string, unknown> = {
+        preview_revision: item.change?.preview_revision ?? "",
+      };
+      if (item.change?.owner_choice && choiceValue) body.owner_choice_value = choiceValue;
       await apiJson(`/api/inbox/review/${item.id}/approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify(body),
       });
       setNotice("Applied.");
       await onRefresh();
@@ -311,6 +315,14 @@ export const InboxReviewTab: React.FC<{
     setLocalError(null);
     setNotice(null);
     try {
+      const revisions: Record<string, string> = {};
+      if (kind === "approve") {
+        for (const item of items) {
+          if (selected.has(item.id) && item.change?.preview_revision) {
+            revisions[String(item.id)] = item.change.preview_revision;
+          }
+        }
+      }
       const res = await apiJson<{
         approved?: Array<{ id: number }>;
         rejected?: number;
@@ -318,7 +330,7 @@ export const InboxReviewTab: React.FC<{
       }>(`/api/inbox/review/bulk-${kind}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify(kind === "approve" ? { ids, revisions } : { ids }),
       });
       const ok = kind === "approve" ? res.approved?.length ?? 0 : res.rejected ?? 0;
       const errors = res.errors ?? [];
@@ -618,7 +630,7 @@ export const InboxReviewTab: React.FC<{
                           <button
                             type="button"
                             disabled={busy !== null || choiceMismatch}
-                            onClick={() => void approveChange(item)}
+                            onClick={() => void approveChange(item, choiceValue)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50"
                           >
                             <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />

@@ -84,6 +84,7 @@ const changeItem: ReviewItemDto = {
     stale: false,
     preview: { accounts: [], warnings: [], evidence_quotes: [] },
     preview_generation: "",
+    preview_revision: "rev-1",
     applied_ids: {},
   },
 };

@@ -261,6 +261,13 @@ def update_manifest(
     now = _now()
     old_scopes = [str(s) for s in loads(ext["scopes"], [])]
     kept_scopes = [s for s in old_scopes if s in set(requested)]
+    old_actions = {
+        str(a.get("id"))
+        for a in loads(ext["actions_json"], [])
+        if isinstance(a, dict) and a.get("id")
+    }
+    new_actions = {a.id for a in manifest.actions}
+    removed_actions = sorted(old_actions - new_actions)
     with write_tx(conn):
         conn.execute(
             """
@@ -281,6 +288,37 @@ def update_manifest(
                 extension_id,
             ),
         )
+        if removed_actions:
+            marks = ",".join("?" for _ in removed_actions)
+            inv_rows = conn.execute(
+                f"SELECT id FROM ext_action_invocations WHERE extension_id = ? "
+                f"AND status IN ('queued', 'claimed') AND action_id IN ({marks})",
+                (extension_id, *removed_actions),
+            ).fetchall()
+            inv_ids = [str(r["id"]) for r in inv_rows]
+            if inv_ids:
+                conn.execute(
+                    f"UPDATE ext_action_invocations SET status = 'failed', error = ?, "
+                    f"updated_at = ?, completed_at = ? WHERE id IN ({','.join('?' for _ in inv_ids)})",
+                    (
+                        "This action was removed from the extension manifest.",
+                        now,
+                        now,
+                        *inv_ids,
+                    ),
+                )
+                conn.execute(
+                    f"UPDATE ext_task_tokens SET revoked_at = ? WHERE invocation_id IN "
+                    f"({','.join('?' for _ in inv_ids)}) AND revoked_at IS NULL",
+                    (now, *inv_ids),
+                )
+                for inv_id in inv_ids:
+                    emit_event(
+                        conn,
+                        "action.failed",
+                        extension_id=extension_id,
+                        payload={"invocation_id": inv_id},
+                    )
     emit_event(
         conn,
         "settings.changed",
@@ -429,11 +467,11 @@ def update_extension(
     return get_extension(conn, extension_id) or {}
 
 
-def _intersect_scopes(task_scopes: Sequence[str], ext_scopes: Sequence[str]) -> tuple[str, ...]:
+def intersect_scopes(granted_scopes: Sequence[str], current_scopes: Sequence[str]) -> tuple[str, ...]:
     """Effective task scopes: the task grant narrowed by the extension's current approval."""
-    current = {str(s) for s in ext_scopes}
+    current = {str(s) for s in current_scopes}
     granted: list[str] = []
-    for raw in task_scopes:
+    for raw in granted_scopes:
         scope = str(raw)
         if scope.endswith(":*"):
             if scope in current:
@@ -498,7 +536,7 @@ def resolve_token(conn: sqlite3.Connection, raw_token: str) -> ExtensionIdentity
                 return None
         ext_scopes = tuple(str(s) for s in loads(ext["scopes"], []))
         task_scopes = tuple(str(s) for s in loads(row["scopes"], []))
-        scopes = _intersect_scopes(task_scopes, ext_scopes)
+        scopes = intersect_scopes(task_scopes, ext_scopes)
         return ExtensionIdentity(
             token_id=None,
             extension_id=str(ext["id"]),

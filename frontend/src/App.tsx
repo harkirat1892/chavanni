@@ -268,7 +268,8 @@ export const App: React.FC = () => {
     const hashQuery = window.location.hash.includes("?")
       ? new URLSearchParams(window.location.hash.split("?")[1])
       : null;
-    const review = search.get("review") ?? hashQuery?.get("review");
+    const legacyReview = search.get("tab") === "review" ? search.get("review") : null;
+    const review = hashQuery?.get("review") ?? legacyReview;
     return review && /^\d+$/.test(review) ? Number(review) : null;
   });
   const [settingsSubTabRequest, setSettingsSubTabRequest] = useState<SettingsSubTab | null>(
@@ -426,6 +427,7 @@ export const App: React.FC = () => {
     // Never carry a stale `pan=`/`pan_id=` query forward; migrate Inbox's query state to the hash.
     const { search } = splitPanFromSearch(window.location.search);
     const cleanSearch = new URLSearchParams(search);
+    cleanSearch.delete("review");
     if (tab === "inbox") {
       cleanSearch.delete("tab");
       cleanSearch.delete("job");

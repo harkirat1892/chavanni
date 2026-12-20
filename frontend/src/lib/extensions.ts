@@ -168,6 +168,7 @@ export interface ChangeInfo {
     evidence_quotes?: ReviewEvidenceQuote[];
   };
   preview_generation: string;
+  preview_revision: string;
   applied_ids: Record<string, unknown>;
 }
 
