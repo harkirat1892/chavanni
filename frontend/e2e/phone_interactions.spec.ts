@@ -663,6 +663,8 @@ test("open panels, dialogs, menus, popups and forms fit and pass axe", async ({ 
     await p.goto(`${server.url}/inbox`);
     await expect(p.getByRole("heading", { name: "Inbox" })).toBeVisible();
     await ensureTheme(p, theme);
+    const uploadTab = p.getByRole("button", { name: /^Upload$/ });
+    if (await uploadTab.count()) await uploadTab.click();
     await p.locator('input[type="file"]').setInputFiles({
       name: "pan-and-conflict.csv",
       mimeType: "text/csv",

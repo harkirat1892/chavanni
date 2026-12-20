@@ -27,6 +27,8 @@ async function openInbox(page: Page): Promise<void> {
   await signInWithCreateSession(server, page.context());
   await page.goto(`${server.url}/inbox`);
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+  const uploadTab = page.getByRole("button", { name: /^Upload$/ });
+  if (await uploadTab.count()) await uploadTab.click();
 }
 
 test("a broker and demat file in one batch re-reads the later file and waits for Commit again", async ({

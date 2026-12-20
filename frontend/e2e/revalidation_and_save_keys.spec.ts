@@ -380,6 +380,10 @@ test("a PAN glued inside a file name is masked in the upload list and preview", 
   await page.setViewportSize({ width: 1280, height: 900 });
   await open(page, "/inbox");
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+  {
+    const uploadTab = page.getByRole("button", { name: /^Upload$/ });
+    if (await uploadTab.count()) await uploadTab.click();
+  }
   const csv = [
     "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees",
     "MASK-FILE-ACCT,QQQQQ1111Q,equity,INE009A01021,NEWCO,Masking Ltd,BUY,2025-01-10,1,100,100,0",

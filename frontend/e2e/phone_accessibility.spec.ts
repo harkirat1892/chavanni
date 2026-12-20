@@ -481,6 +481,8 @@ test("saved column mappings card fits and passes axe in phone and desktop widths
   await waitLoaded(page, "/overview");
   await navigateTo(page, "inbox");
   await waitLoaded(page, "/inbox");
+  const uploadTab = page.getByRole("button", { name: /^Upload$/ });
+  if (await uploadTab.count()) await uploadTab.click();
 
   const name = "phone-mapping-saved.csv";
   const csv = [

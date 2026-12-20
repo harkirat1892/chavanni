@@ -128,7 +128,7 @@ function SettingField({
         <input
           id={id}
           type="checkbox"
-          className="mt-0.5 h-4 w-4"
+          className="mt-0.5 h-6 w-6 shrink-0"
           checked={!!value}
           disabled={disabled}
           onChange={(e) => onChange(e.target.checked)}
@@ -501,7 +501,7 @@ function ExtensionRow({
               <label key={s} className="inline-flex items-center gap-1.5">
                 <input
                   type="checkbox"
-                  className="h-4 w-4"
+                  className="h-6 w-6 shrink-0"
                   checked={pendingScopes.includes(s)}
                   onChange={(e) =>
                     setPendingScopes((prev) =>
@@ -726,6 +726,7 @@ function ExtensionRow({
                 ref={manifestInputRef}
                 type="file"
                 accept=".toml,text/plain"
+                aria-label="Choose updated manifest file"
                 className="sr-only"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -851,6 +852,7 @@ function AddExtensionForm({
             ref={fileRef}
             type="file"
             accept=".toml,text/plain"
+            aria-label="Choose manifest file"
             className="sr-only"
             onChange={(e) => {
               const f = e.target.files?.[0] || null;
@@ -954,7 +956,7 @@ function AddExtensionForm({
                 <label key={s} className="inline-flex items-start gap-1.5">
                   <input
                     type="checkbox"
-                    className="mt-0.5 h-4 w-4"
+                    className="mt-0.5 h-6 w-6 shrink-0"
                     checked={checked}
                     onChange={toggle}
                   />
@@ -1018,7 +1020,7 @@ function AddExtensionForm({
             <label key={p.pan_id} className="inline-flex items-center gap-1.5">
               <input
                 type="checkbox"
-                className="h-4 w-4"
+                className="h-6 w-6 shrink-0"
                 checked={panIds.includes(p.pan_id)}
                 onChange={(e) =>
                   setPanIds((prev) =>

@@ -443,7 +443,7 @@ export const InboxReviewTab: React.FC<{
                         <input
                           type="checkbox"
                           aria-label={`Select ${isChange ? changeTitle(change!) : item.filename || "statement"}`}
-                          className="mt-1 h-4 w-4"
+                          className="mt-1 h-6 w-6 shrink-0"
                           checked={selected.has(item.id)}
                           onChange={(e) =>
                             setSelected((prev) => {
