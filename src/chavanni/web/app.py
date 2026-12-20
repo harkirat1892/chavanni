@@ -29,6 +29,7 @@ from chavanni.web.routes import (
     analytics,
     auth,
     exports,
+    extensions,
     health,
     imports,
     jobs,
@@ -206,6 +207,7 @@ def create_app(
     app.state.data_mode = data_mode
     app.state.auth_limits = AuthRateLimits()
     app.state.ledger_cache = ledger_cache
+    app.state.mcp_server = mcp_server
 
     @app.middleware("http")
     async def _mcp_exact_path(request: Request, call_next):
@@ -239,6 +241,7 @@ def create_app(
     app.include_router(portfolio.search_router)
     app.include_router(settings.router)
     app.include_router(exports.router)
+    app.include_router(extensions.router)
 
     # --- Network Streamable HTTP MCP (/mcp, Bearer-token protected) ---
     app.mount("/mcp", mcp_asgi)

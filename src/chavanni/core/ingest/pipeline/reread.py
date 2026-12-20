@@ -919,6 +919,13 @@ def commit_reread_import(
         account_overrides=effective_overrides,
     )
 
+    from chavanni.core.data_mode import guard_sample_write
+    from chavanni.core.extensions.staging import store_import_bytes
+
+    config.ensure_dirs()
+    guard_sample_write(config, config.imports_dir / preview.file_sha256)
+    store_import_bytes(config, preview.file_sha256, raw_bytes)
+
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
         if state_fingerprint(conn) != context.state_fingerprint:
@@ -954,12 +961,6 @@ def commit_reread_import(
                 "Tick to confirm that these changes will be lost."
             )
 
-    from chavanni.core.data_mode import guard_sample_write
-
-    config.ensure_dirs()
-    raw_dest = guard_sample_write(config, config.imports_dir / preview.file_sha256)
-    if not raw_dest.exists():
-        raw_dest.write_bytes(raw_bytes)
     return outcome.result
 
 

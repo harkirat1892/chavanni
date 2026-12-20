@@ -464,7 +464,13 @@ def get_data_health(
             today.isoformat(),
             table_stamp(
                 conn,
-                ("app_settings", "job_runs", "price_feed_candidates", "candidate_instruments"),
+                (
+                    "app_settings",
+                    "job_runs",
+                    "price_feed_candidates",
+                    "candidate_instruments",
+                    "review_items",
+                ),
             ),
             backup_state_stamp(conn, cfg),
             tuple(sorted(cfg.staleness_days.items())),
@@ -913,7 +919,14 @@ def get_holding_detail(
             fmv_2018_split=fmv_2018_split_label(ledger, instrument_id),
         )
 
-    return ledger_cache.derived(ledger, key, build, key_check=key_check)
+    detail = ledger_cache.derived(ledger, key, build, key_check=key_check)
+    from chavanni.core.extensions.review import pending_review_index
+
+    pending_by_inst, _pending_by_acc = pending_review_index(conn)
+    review_id = pending_by_inst.get(instrument_id)
+    if review_id is None:
+        return detail
+    return detail.model_copy(update={"review_id": review_id})
 
 
 @router.patch(

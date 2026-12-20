@@ -227,6 +227,8 @@ def test_import_preview_tokens_cannot_cross_data_sets(tmp_path: Path) -> None:
         assert prev.status_code == 200, prev.text
         token = prev.json()["preview_token"]
         acc_key = prev.json()["unconfirmed_accounts"][0]["account_key"]
+        # The preview stages durable bytes and waits in To review; that is the only real write.
+        before = _real_snapshot(cfg)
         assert client.post("/api/sample-data/enter", headers=ORIGIN).status_code == 200
         refused = client.post(
             "/api/imports/commit",

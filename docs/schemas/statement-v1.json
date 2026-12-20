@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chavanni.local/schemas/statement-v1.json",
+  "title": "Chavanni standard statement v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "accounts",
+    "instruments",
+    "events",
+    "snapshots"
+  ],
+  "properties": {
+    "format": {
+      "const": "chavanni-statement"
+    },
+    "version": {
+      "const": 1
+    },
+    "producer": {
+      "type": "object",
+      "description": "Which converter or agent produced this statement.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "additionalProperties": true
+    },
+    "source_kind": {
+      "type": "string",
+      "description": "Optional original source label, for example 'zerodha_tradebook'.",
+      "maxLength": 60
+    },
+    "accounts": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": [
+          "account_key",
+          "kind",
+          "institution",
+          "external_id"
+        ],
+        "properties": {
+          "account_key": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "broker",
+              "demat",
+              "fixed_income",
+              "manual",
+              "mf_folio",
+              "nps"
+            ]
+          },
+          "institution": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "external_id": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "detected_pan": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 10
+          },
+          "holding_pattern": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "holder_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "holder_pans": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "coverage_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "description": "ISO date YYYY-MM-DD."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "description": "ISO date YYYY-MM-DD."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "listing_complete": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "instruments": {
+      "type": "object",
+      "description": "Map of instrument_key to instrument facts.",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "instrument_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "custom",
+              "epf",
+              "equity",
+              "etf",
+              "mutual_fund",
+              "nps",
+              "ppf",
+              "sgb"
+            ]
+          },
+          "isin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 12
+          },
+          "amfi_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 20
+          },
+          "ticker": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 40
+          },
+          "exchange": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 20
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "amc": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sub_category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "option_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 8
+          },
+          "metadata": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 200000,
+      "items": {
+        "type": "object",
+        "required": [
+          "account_key",
+          "instrument_key",
+          "event_type",
+          "trade_date",
+          "quantity",
+          "price",
+          "amount"
+        ],
+        "properties": {
+          "account_key": {
+            "type": "string"
+          },
+          "instrument_key": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "trade_date": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "ISO date YYYY-MM-DD."
+          },
+          "settle_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "description": "ISO date YYYY-MM-DD."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+            "description": "Exact decimal as a string, for example '12.3450'."
+          },
+          "price": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+            "description": "Exact decimal as a string, for example '12.3450'."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+            "description": "Exact decimal as a string, for example '12.3450'."
+          },
+          "fees": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+            "description": "Exact decimal as a string, for example '12.3450'."
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 8
+          },
+          "dedup_key": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "occurrence_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "detail": {
+            "type": "object"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "snapshots": {
+      "type": "array",
+      "maxItems": 200000,
+      "items": {
+        "type": "object",
+        "required": [
+          "account_key",
+          "instrument_key",
+          "as_of",
+          "reported_units"
+        ],
+        "properties": {
+          "account_key": {
+            "type": "string"
+          },
+          "instrument_key": {
+            "type": "string"
+          },
+          "as_of": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "ISO date YYYY-MM-DD."
+          },
+          "reported_units": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+            "description": "Exact decimal as a string, for example '12.3450'."
+          },
+          "reported_value": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+                "description": "Exact decimal as a string, for example '12.3450'."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

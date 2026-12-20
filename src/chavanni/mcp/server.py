@@ -8,9 +8,10 @@ import dataclasses
 import functools
 import json
 import logging
+import sqlite3
 import sys
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -134,10 +135,32 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class TokenScope:
-    """What the Bearer token behind the current HTTP request may read."""
+    """What the Bearer token behind the current HTTP request may read or write."""
 
     # Opaque `pans.pan_id` values; None means every PAN.
     allowed_pan_ids: tuple[str, ...] | None
+    # Granted extension scopes; None means a legacy token with full read access.
+    scopes: tuple[str, ...] | None = None
+    extension_id: str | None = None
+    extension_version: str = "0.1.0"
+    trust_level: str = "review"
+
+
+_MCP_TOOL_SCOPES = {
+    "list_pans": "read:holdings",
+    "get_overview": "read:holdings",
+    "get_data_health": "read:holdings",
+    "get_holdings": "read:holdings",
+    "get_unmatched_sales": "read:holdings",
+    "get_lots": "read:holdings",
+    "get_look_through": "read:holdings",
+    "list_events": "read:events",
+    "get_reconcile_status": "read:reconcile",
+    "get_job_status": "read:jobs",
+    "get_realized_gains": "read:tax",
+    "get_tax_harvesting": "read:tax",
+    "get_income_summary": "read:tax",
+}
 
 
 # Set by `BearerTokenMcpMiddleware` for the length of one request. Tools read it through
@@ -845,6 +868,16 @@ def create_mcp_server(
         @functools.wraps(fn)
         def wrapped(*args, **kwargs):
             try:
+                scope = _TOKEN_SCOPE.get()
+                required = _MCP_TOOL_SCOPES.get(fn.__name__)
+                if scope is not None and scope.scopes is not None and required:
+                    from chavanni.core.extensions.scopes import scope_granted
+
+                    if not scope_granted(scope.scopes, required):
+                        raise PermissionError(
+                            f"This token does not have {required}. Ask the owner to add the scope "
+                            "in Settings → Connections."
+                        )
                 return fn(*args, **kwargs)
             except ToolError:
                 raise
@@ -1615,9 +1648,12 @@ def create_mcp_server(
         eff_pan = _resolve_pan(ledger, pan)
         return [
             {
+                "account_id": r.account_id,
                 "account_label": r.account_label,
                 "owner_pan": mask_pan(r.owner_pan) if r.owner_pan else None,
+                "instrument_id": r.instrument_id,
                 "instrument_name": r.instrument_name,
+                "isin": r.isin,
                 "as_of": r.as_of.isoformat(),
                 "source_kind": r.source_kind,
                 "reported_units": f"{r.reported_units:.4f}",
@@ -2155,6 +2191,121 @@ def create_mcp_server(
             "rules_disclaimer": RULES_DISCLAIMER,
         }
 
+    def _write_identity(conn: sqlite3.Connection):
+        from chavanni.core.db.connect import write_tx
+        from chavanni.core.extensions.scopes import ALL_SCOPES
+        from chavanni.core.extensions.tokens import ExtensionIdentity
+
+        scope = _TOKEN_SCOPE.get()
+        if mcp.chavanni_require_token_scope and scope is None:  # type: ignore[attr-defined]
+            raise PermissionError("This request is not authorised for any extension scope.")
+        if scope is None:
+            if conn.execute("SELECT 1 FROM extensions WHERE id = 'owner-mcp'").fetchone() is None:
+                now = datetime.now(UTC).isoformat()
+                with write_tx(conn):
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO extensions (
+                            id, name, version, contract_version, requested_scopes, scopes,
+                            trust_level, manifest_json, settings_schema, settings_values,
+                            actions_json, limits_json, created_at, updated_at
+                        ) VALUES ('owner-mcp', 'AI agent (MCP)', 'stdio', 'chavanni/1', ?, ?, 'review',
+                                  '{}', '{}', '{}', '[]', '{}', ?, ?)
+                        """,
+                        (
+                            json.dumps(list(ALL_SCOPES)),
+                            json.dumps(list(ALL_SCOPES)),
+                            now,
+                            now,
+                        ),
+                    )
+            return ExtensionIdentity(
+                token_id=None,
+                extension_id="owner-mcp",
+                version="stdio",
+                scopes=tuple(ALL_SCOPES),
+                allowed_pan_ids=None,
+                trust_level="review",
+            )
+        if scope.extension_id is None:
+            raise PermissionError("This token does not identify an extension.")
+        scopes = tuple(scope.scopes or ("read:*",))
+        return ExtensionIdentity(
+            token_id=None,
+            extension_id=scope.extension_id,
+            version=scope.extension_version,
+            scopes=scopes,
+            allowed_pan_ids=scope.allowed_pan_ids,
+            trust_level=scope.trust_level,
+        )
+
+    @_tool
+    def submit_statement(statement: dict[str, Any], retry_key: str) -> dict[str, Any]:
+        """Submit a standard Chavanni statement JSON for review (needs submit:statements)."""
+        from chavanni.core.extensions import review as ext_review
+        from chavanni.core.extensions.scopes import require_scope
+
+        conn = connect_rw(cfg.db_path)
+        try:
+            identity = _write_identity(conn)
+            require_scope(identity.scopes, "submit:statements")
+            receipt, review_id, _created = ext_review.submit_statement(
+                conn, cfg, identity, statement, retry_key=retry_key
+            )
+            if review_id is not None:
+                ext_review.process_review_item(conn, cfg, review_id)
+            return ext_review.get_receipt(conn, identity.extension_id, str(receipt["id"]))
+        finally:
+            conn.close()
+
+    @_tool
+    def propose_change(
+        operations: list[dict[str, Any]],
+        retry_key: str,
+        evidence: dict[str, Any] | None = None,
+        owner_choice: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Propose a typed change set (corporate action, account link, ISIN map) for review."""
+        from chavanni.core.extensions import review as ext_review
+        from chavanni.core.extensions.scopes import require_scope
+
+        conn = connect_rw(cfg.db_path)
+        try:
+            identity = _write_identity(conn)
+            for op in operations or []:
+                if isinstance(op, dict):
+                    kind = str(op.get("kind") or "").strip().lower()
+                    if kind in ("corporate_action", "account_link", "isin_map"):
+                        require_scope(identity.scopes, f"propose:{kind}")
+            body = {
+                "operations": operations,
+                "evidence": evidence,
+                "owner_choice": owner_choice,
+            }
+            receipt, _created = ext_review.submit_change(
+                conn, cfg, identity, body, retry_key=retry_key
+            )
+            return ext_review.get_receipt(conn, identity.extension_id, str(receipt["id"]))
+        finally:
+            conn.close()
+
+    @_tool
+    def publish_report(report: dict[str, Any], retry_key: str) -> dict[str, Any]:
+        """Publish a rendered card, table or note attached to a holding, account or page."""
+        from chavanni.core.extensions import review as ext_review
+        from chavanni.core.extensions.scopes import require_scope
+
+        conn = connect_rw(cfg.db_path)
+        try:
+            identity = _write_identity(conn)
+            require_scope(identity.scopes, "publish:reports")
+            receipt, _created = ext_review.publish_report(
+                conn, cfg, identity, report, retry_key=retry_key
+            )
+            return ext_review.get_receipt(conn, identity.extension_id, str(receipt["id"]))
+        finally:
+            conn.close()
+
     # Validate argument names before Pydantic drops unknown fields, so the error names valid ones.
     original_call_tool = mcp.call_tool
 
@@ -2219,6 +2370,8 @@ class BearerTokenMcpMiddleware:
             token = auth_hdr[7:].strip()
 
         token_check: McpTokenCheck | None = None
+        extension_identity = None
+        scope_ext = None
         conn_ro = connect_ro(self.config.db_path)
         try:
             settings = get_app_settings(conn_ro)
@@ -2230,32 +2383,79 @@ class BearerTokenMcpMiddleware:
                 )
                 return
             token_check = check_mcp_token_ro(conn_ro, token) if token else None
+            if token_check is not None:
+                twin = conn_ro.execute(
+                    "SELECT e.id, e.version, e.scopes, e.trust_level FROM extension_tokens t "
+                    "JOIN extensions e ON e.id = t.extension_id "
+                    "WHERE t.legacy_mcp_token_id = ? ORDER BY t.id LIMIT 1",
+                    (token_check.token_id,),
+                ).fetchone()
+                if twin is not None:
+                    from chavanni.core.extensions.tokens import loads
+
+                    scope_ext = (
+                        str(twin["id"]),
+                        str(twin["version"]),
+                        tuple(str(x) for x in loads(twin["scopes"], ["read:*"])),
+                        str(twin["trust_level"]),
+                    )
+            elif token:
+                from chavanni.core.extensions.tokens import resolve_token
+
+                extension_identity = resolve_token(conn_ro, token)
         finally:
             conn_ro.close()
 
-        if token_check is None:
+        if token_check is None and extension_identity is None:
             await self._send_json(
                 send,
                 401,
                 {
                     "error": "Valid MCP Bearer token required (Authorization: Bearer chv_...). "
-                    "The token may be unknown, revoked or expired."
+                    "The token may be unknown, paused after a restore, revoked or expired."
                 },
                 extra_headers=[(b"www-authenticate", b"Bearer")],
             )
             return
 
-        if token_check.needs_touch:
+        if token_check is not None and token_check.needs_touch:
             conn_rw = connect_rw(self.config.db_path)
             try:
-                touch_mcp_token(conn_rw, token_check.token_id)
+                if extension_identity is None:
+                    touch_mcp_token(conn_rw, token_check.token_id)
+            finally:
+                conn_rw.close()
+        elif extension_identity is not None:
+            conn_rw = connect_rw(self.config.db_path)
+            try:
+                from chavanni.core.extensions.tokens import touch_token
+
+                touch_token(conn_rw, extension_identity)
             finally:
                 conn_rw.close()
 
         # Normalize mounted sub-path "" -> "/" for Starlette Streamable HTTP route
         if not scope.get("path"):
             scope = dict(scope, path="/")
-        reset = _TOKEN_SCOPE.set(TokenScope(allowed_pan_ids=token_check.allowed_pan_ids))
+        if extension_identity is not None:
+            token_scope = TokenScope(
+                allowed_pan_ids=extension_identity.allowed_pan_ids,
+                scopes=extension_identity.scopes,
+                extension_id=extension_identity.extension_id,
+                extension_version=extension_identity.version,
+                trust_level=extension_identity.trust_level,
+            )
+        else:
+            token_scope = TokenScope(
+                allowed_pan_ids=(
+                    token_check.allowed_pan_ids if token_check is not None else None
+                ),
+                scopes=scope_ext[2] if scope_ext is not None else ("read:*",),
+                extension_id=scope_ext[0] if scope_ext is not None else None,
+                extension_version=scope_ext[1] if scope_ext is not None else "0.1.0",
+                trust_level=scope_ext[3] if scope_ext is not None else "review",
+            )
+        reset = _TOKEN_SCOPE.set(token_scope)
         try:
             await self.app(scope, receive, send)
         finally:

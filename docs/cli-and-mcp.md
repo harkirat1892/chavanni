@@ -11,7 +11,7 @@ Data commands accept `--sample` to use the disposable sample data set. Without i
 | `chavanni migrate [--yes]` | Apply SQLite migrations and enable WAL mode. Existing older databases print the from/to versions and `backups/pre-migration` folder and ask for confirmation; non-interactive runs need `--yes`. Fresh empty data folders need no prompt. |
 | `chavanni web [--host 127.0.0.1] [--port 8765] [--forwarded-allow-ips ...]` | Serve the SPA, `/api/*` and Streamable HTTP `/mcp`; prints the local URL. Passkeys require `localhost` or a domain name. |
 | `chavanni scheduler [--poll-seconds 20]` | Run the database-backed IST scheduler for sync and backup jobs. This is the only scheduler. |
-| `chavanni mcp [--sample] [--http] [--host 127.0.0.1] [--port 8766]` | Start the read-only MCP server over stdio (default) or standalone Streamable HTTP with `--http` (plain HTTP, loopback by default). |
+| `chavanni mcp [--sample] [--http] [--host 127.0.0.1] [--port 8766]` | Start the MCP server over stdio (default) or standalone Streamable HTTP with `--http` (plain HTTP, loopback by default). |
 | `chavanni mcp-token create [--label "..."] [--expires-in-days N \| --no-expiry] [--pan-id <id> ...]` | Create an MCP Bearer token. Default expiry 90 days, range 1–3650; `--pan-id` limits it to selected PANs. |
 | `chavanni mcp-token list` | List tokens (read-only; does not create or upgrade the database). |
 | `chavanni mcp-token revoke <token_id>` | Revoke a token. |
@@ -31,7 +31,7 @@ Data commands accept `--sample` to use the disposable sample data set. Without i
 
 ## MCP server
 
-Chavanni exposes 13 read-only tools:
+Chavanni exposes 13 read tools plus 3 write tools (`submit_statement`, `propose_change`, `publish_report`). Write tools need the matching `submit:statements`, `propose:*` or `publish:reports` token scope; legacy MCP tokens are read-only.
 
 | Tool | Returns |
 | --- | --- |
@@ -57,4 +57,15 @@ Every tool that takes a person accepts a label, full or masked PAN, or the opaqu
 - **HTTP (`/mcp` on `chavanni web`, or `chavanni mcp --http`):** requires `Authorization: Bearer chv_...`. Tokens can expire and be limited to selected PANs; limited tokens cannot read or ask for other PANs, and their results report scope `"Selected PANs"` instead of `"Family"`. Expired and revoked tokens return `401`.
 - `chavanni mcp --http` binds to `127.0.0.1` by default and speaks plain HTTP. Binding it to another address sends Bearer tokens and portfolio data unencrypted and prints a warning. Use a TLS reverse proxy in front or serve `/mcp` through `chavanni web` behind Caddy.
 
-Token CRUD is available in **Settings → MCP & AI Agents** or via `chavanni mcp-token`. Find `pan_id`s with `chavanni pans` or `list_pans`. Token labels, person labels and names are length-limited and reject invisible/control characters. Tokens are masked to `chv_***` in logs, including when sent in a query string or percent-encoded.
+Token CRUD is available in **Settings → Connections** or via `chavanni mcp-token`. Extension tokens, scopes, actions and the shared Inbox → To review queue are described in [Extensions](extensions.md). Find `pan_id`s with `chavanni pans` or `list_pans`. Token labels, person labels and names are length-limited and reject invisible/control characters. Tokens are masked to `chv_***` in logs, including when sent in a query string or percent-encoded.
+
+### MCP write tools
+
+`submit_statement`, `propose_change` and `publish_report` mirror the REST ingest, change and show doors. They use the same scoped tokens, receipts and To review queue as any other extension, so an agent sees exactly what the owner sees. Example prompts:
+
+- "Read this unfamiliar CSV, suggest a column mapping, and submit it as a standard statement for review."
+- "Turn this one-off PDF into a standard statement JSON and submit it."
+- "Explain this Reconcile mismatch as a card on that holding."
+- "Read this demerger filing and propose the cost split as a corporate action."
+
+Everything an agent submits waits in **Inbox → To review** unless the owner enabled auto-apply for clean files.

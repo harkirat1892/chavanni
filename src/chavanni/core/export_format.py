@@ -297,6 +297,45 @@ LEFT_OUT_TABLES: dict[str, str] = {
     "recovery_keys": "Recovery keys are authentication state; the encrypted full backup includes them.",
     "bootstrap_tokens": "One-time bootstrap tokens are temporary authentication state.",
     "mcp_tokens": "MCP Bearer tokens are authentication state; the encrypted full backup includes them.",
+    "extensions": (
+        "Extension registrations, scopes and settings are connection state; the encrypted full "
+        "backup includes them."
+    ),
+    "extension_tokens": (
+        "Extension Bearer tokens are connection state; the encrypted full backup includes them."
+    ),
+    "ext_staged_files": (
+        "Staged submission bytes live under imports/staged; the encrypted full backup includes "
+        "the imports folder and the row is rebuilt for any staged file kept."
+    ),
+    "review_items": (
+        "The Inbox To review queue is operational review state; the encrypted full backup "
+        "includes it."
+    ),
+    "ext_receipts": (
+        "Extension submission receipts are operational state; the encrypted full backup includes "
+        "them."
+    ),
+    "change_sets": (
+        "Extension change proposals and their decisions are operational review state; the "
+        "encrypted full backup includes them."
+    ),
+    "ext_reports": (
+        "Rendered extension cards and notes are display state; the encrypted full backup includes "
+        "them."
+    ),
+    "ext_events": (
+        "The extension event cursor log is operational state; the encrypted full backup includes "
+        "it."
+    ),
+    "ext_action_invocations": (
+        "Extension action invocation history is operational state; the encrypted full backup "
+        "includes it."
+    ),
+    "ext_task_tokens": (
+        "Short-lived task-scoped extension tokens are authentication state; the encrypted full "
+        "backup includes them."
+    ),
     "price_feed_candidates": (
         "Price-file hints for Data Health suggestions; rebuilt from the next price sync and not "
         "part of the user's ledger."

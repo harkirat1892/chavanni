@@ -33,6 +33,9 @@ _SMALL_BODY_METHODS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
 _IMPORT_PATHS = frozenset({"/api/imports/preview", "/api/imports/mapping/plan"})
 
 
+_EXT_UPLOAD_PATHS = frozenset({"/api/ext/files", "/api/ext/statements"})
+
+
 def request_limit(method: str, path: str) -> int:
     """The body limit for one method and route kind, in bytes."""
     verb = method.upper()
@@ -40,7 +43,7 @@ def request_limit(method: str, path: str) -> int:
         return SIGNIN_REQUEST_LIMIT
     if verb in _SMALL_BODY_METHODS:
         return FEW_KB_REQUEST_LIMIT
-    if path in _IMPORT_PATHS or _REREAD_RE.match(path):
+    if path in _IMPORT_PATHS or _REREAD_RE.match(path) or path in _EXT_UPLOAD_PATHS:
         return IMPORT_REQUEST_LIMIT
     if path == "/mcp" or path.startswith("/mcp/"):
         return JSON_REQUEST_LIMIT
@@ -106,6 +109,8 @@ def _needs_session(method: str, path: str) -> bool:
         return False
     if path == "/mcp" or path.startswith("/mcp/"):
         return False  # Bearer-authenticated; checked separately before reading
+    if path.startswith("/api/ext/"):
+        return False  # Extension Bearer token; checked separately before reading
     if path == "/api" or path.startswith("/api/"):
         return True
     # The sign-in shell, hashed assets and page routes are public only to GET/HEAD.
@@ -144,7 +149,30 @@ def _mcp_token_valid(config: Config, headers: dict[bytes, bytes]) -> bool:
         try:
             if get_app_settings(conn).get("mcp_http_enabled", "true") != "true":
                 return False
-            return check_mcp_token_ro(conn, token) is not None
+            if check_mcp_token_ro(conn, token) is not None:
+                return True
+            from chavanni.core.extensions.tokens import resolve_token
+
+            return resolve_token(conn, token) is not None
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _ext_token_valid(config: Config, headers: dict[bytes, bytes]) -> bool:
+    auth = headers.get(b"authorization", b"").decode("latin1")
+    if not auth.lower().startswith("bearer "):
+        return False
+    token = auth[7:].strip()
+    if not token:
+        return False
+    try:
+        from chavanni.core.extensions.tokens import resolve_token
+
+        conn = connect_ro(config.db_path)
+        try:
+            return resolve_token(conn, token) is not None
         finally:
             conn.close()
     except Exception:  # noqa: BLE001
@@ -172,6 +200,19 @@ class RequestLimitsMiddleware:
             if refused is not None:
                 status, detail = refused
                 await _send_json(send, status, detail or "Authentication required.", close=True)
+                return
+
+        if path.startswith("/api/ext/"):
+            # The route checks contract headers and scopes; only a valid Bearer token may send a
+            # body here, so an unauthenticated large upload is refused without reading it.
+            if not _ext_token_valid(self.config, headers):
+                await _send_json(
+                    send,
+                    401,
+                    "A valid extension Bearer token is required. It may be paused after a restore, "
+                    "revoked or expired; check Settings → Connections.",
+                    close=True,
+                )
                 return
 
         is_mcp = path == "/mcp" or path.startswith("/mcp/")

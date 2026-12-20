@@ -193,6 +193,43 @@ def create_mcp_token(
             ),
         )
         tid = int(cur.lastrowid)
+        # Generalize the read-only MCP token as an extension token with read:* scope, so
+        # Settings -> Connections shows one list and the same Bearer token works across REST.
+        ext_id = f"legacy-mcp-{tid}"
+        has_ext = conn.execute("SELECT 1 FROM extensions WHERE id = ?", (ext_id,)).fetchone()
+        if has_ext is None:
+            conn.execute(
+                """
+                INSERT INTO extensions (
+                    id, name, version, contract_version, requested_scopes, scopes,
+                    trust_level, manifest_json, settings_schema, settings_values,
+                    actions_json, limits_json, created_at, updated_at
+                ) VALUES (?, ?, '0.1.0', 'chavanni/1', '["read:*"]', '["read:*"]',
+                          'review', '{}', '{}', '{}', '[]', '{}', ?, ?)
+                """,
+                (ext_id, clean_label, now, now),
+            )
+        if conn.execute(
+            "SELECT 1 FROM extension_tokens WHERE token_hash = ?", (digest,)
+        ).fetchone() is None:
+            conn.execute(
+                """
+                INSERT INTO extension_tokens (
+                    extension_id, label, token_prefix, token_hash, created_at, expires_at,
+                    allowed_pan_ids, legacy_mcp_token_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ext_id,
+                    clean_label,
+                    prefix,
+                    digest,
+                    now,
+                    expires_at.astimezone(UTC).isoformat() if expires_at is not None else None,
+                    allowed_json,
+                    tid,
+                ),
+            )
     return tid, prefix, raw
 
 
@@ -209,7 +246,7 @@ def check_mcp_token_ro(conn: sqlite3.Connection, raw_token: str) -> McpTokenChec
     digest = _hash_mcp_token(cleaned)
     rows = conn.execute(
         """
-        SELECT id, token_hash, revoked_at, last_used_at, expires_at, allowed_pan_ids
+        SELECT id, token_hash, revoked_at, last_used_at, expires_at, allowed_pan_ids, paused_at
         FROM mcp_tokens WHERE token_prefix = ?
         """,
         (cleaned[:12],),
@@ -218,7 +255,7 @@ def check_mcp_token_ro(conn: sqlite3.Connection, raw_token: str) -> McpTokenChec
     for candidate in rows:
         if hmac.compare_digest(digest, str(candidate["token_hash"])):
             row = candidate
-    if row is None or row["revoked_at"] is not None:
+    if row is None or row["revoked_at"] is not None or row["paused_at"] is not None:
         return None
     if row["expires_at"] is not None and str(row["expires_at"]) <= datetime.now(UTC).isoformat():
         return None
@@ -274,11 +311,23 @@ def list_mcp_tokens(conn: sqlite3.Connection) -> list[dict]:
 
 
 def revoke_mcp_token(conn: sqlite3.Connection, token_id: int) -> bool:
-    """Revoke an MCP token by id."""
+    """Revoke an MCP token (and its generalized extension token) by id."""
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
         cur = conn.execute(
             "UPDATE mcp_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
             (now, token_id),
         )
+        if cur.rowcount > 0:
+            conn.execute(
+                "UPDATE extension_tokens SET revoked_at = ? WHERE legacy_mcp_token_id = ? "
+                "AND revoked_at IS NULL",
+                (now, token_id),
+            )
+            conn.execute(
+                "UPDATE extensions SET revoked_at = ? WHERE id = ("
+                "SELECT extension_id FROM extension_tokens WHERE legacy_mcp_token_id = ? LIMIT 1) "
+                "AND revoked_at IS NULL",
+                (now, token_id),
+            )
     return cur.rowcount > 0

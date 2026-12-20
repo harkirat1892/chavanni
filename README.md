@@ -56,7 +56,7 @@ Open your configured domain and paste the bootstrap token. Prebuilt multi-arch i
 
 ## Documentation
 
-- [Documentation index](docs/README.md) — getting started, user guide, backups, security, CLI/MCP and FAQ.
+- [Documentation index](docs/README.md) — getting started, user guide, backups, security, CLI/MCP, [extensions](docs/extensions.md) and FAQ.
 - [Changelog](CHANGELOG.md)
 - [Architecture](docs/architecture.md) · [Tax rules](docs/tax-rules.md) · [Tax examples](docs/tax-examples.md) · [Design language](docs/design-language.md) · [NPS](docs/nps.md) · [AMFI fund class decisions](docs/amfi-fund-class-decisions.md)
 - [GitHub Issues](https://github.com/shantanugoel/chavanni/issues)

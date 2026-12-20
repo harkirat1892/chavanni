@@ -933,6 +933,10 @@ class BonusCreditPrefillDto(BaseModel):
 
 
 class HoldingDetailResponse(BaseModel):
+    review_id: int | None = Field(
+        default=None,
+        description="Pending Inbox → To review item about this holding, when one is waiting.",
+    )
     holding: HoldingDto
     lots: list[LotDto]
     events: list[RecentEventDto]
@@ -1038,6 +1042,10 @@ class ReconcileRowDto(BaseModel):
     breakdown: list[ReconcileAccountPartDto] = Field(default_factory=list)
     note: str = Field(default="", description="Why a row can't be compared, or how mixed dates were compared.")
     quality: QualityDto
+    review_id: int | None = Field(
+        default=None,
+        description="Pending Inbox → To review item about this account or holding, when one is waiting.",
+    )
 
 
 class DataHealthItemDto(BaseModel):
@@ -1062,6 +1070,10 @@ class DataHealthItemDto(BaseModel):
         description="Screen path that fixes this item, keeping the person filter; null when the app has no fix."
     )
     link_label: str | None = None
+    review_id: int | None = Field(
+        default=None,
+        description="Pending Inbox → To review item about this quality item, when one is waiting.",
+    )
 
 
 class DataHealthCheckedDto(BaseModel):

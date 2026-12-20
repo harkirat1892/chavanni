@@ -2052,6 +2052,17 @@ def build_data_health(
         "feeds": len(feeds),
         "backup": backup["last_good_date"] is not None,
     }
+    try:
+        from chavanni.core.extensions.review import pending_review_index
+
+        pending_by_inst, pending_by_acc = pending_review_index(conn)
+        for item in items:
+            if isinstance(item, dict):
+                item["review_id"] = pending_by_inst.get(item.get("instrument_id")) or (
+                    pending_by_acc.get(item.get("account_id"))
+                )
+    except Exception:  # noqa: BLE001 - review links are additive context
+        pass
     summary = {
         "holdings_count": len(holdings),
         "priced_holdings_count": len(priced_holdings),

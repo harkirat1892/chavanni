@@ -400,6 +400,9 @@ def restore_database(config: Config, source: Path) -> RestoreResult:
                         f"{SCHEMA_VERSION}: {exc} {_NOTHING_CHANGED}"
                     ) from exc
             _finish_running_jobs(staged)
+            from chavanni.core.extensions.tokens import pause_tokens_on_db
+
+            pause_tokens_on_db(staged)
 
             saved, verified = _save_current(config)
             _install(

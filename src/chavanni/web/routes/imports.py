@@ -28,6 +28,7 @@ from chavanni.core.ingest.models import (
     ImportPreview,
     IngestionError,
     OwnerConflictError,
+    PasswordRequiredError,
     PreviewOutdatedError,
 )
 from chavanni.core.ingest.parsers.mapped import (
@@ -102,12 +103,24 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 _PREVIEW_CACHE: dict[str, tuple[ImportPreview, bytes, datetime, str, int, RereadContext | None]] = {}
+_PREVIEW_REVIEW: dict[str, int] = {}
 _PREVIEW_LOCK = Lock()
 _MAX_PREVIEW_CACHE = 128
 _MAX_IMPORT_BYTES = 50 * 1024 * 1024
 _GROUP_KEY_SECRET = secrets.token_bytes(32)
 _ACCOUNT_KEY_SECRET = secrets.token_bytes(32)
 _ACCOUNT_KEY_INTERNALS: dict[str, str] = {}
+
+
+def remember_preview_review(token: str, review_id: int) -> None:
+    """Tie a preview token to its durable To review item, so commit can mark it applied."""
+    with _PREVIEW_LOCK:
+        _PREVIEW_REVIEW[token] = int(review_id)
+
+
+def review_id_for_preview(token: str) -> int | None:
+    with _PREVIEW_LOCK:
+        return _PREVIEW_REVIEW.get(token)
 
 
 def _public_account_key(internal: str) -> str:
@@ -341,9 +354,11 @@ def _cache_preview_response(
         ]
         for k in expired:
             _PREVIEW_CACHE.pop(k, None)
+            _PREVIEW_REVIEW.pop(k, None)
         while len(_PREVIEW_CACHE) >= _MAX_PREVIEW_CACHE:
             oldest_tok = min(_PREVIEW_CACHE, key=lambda k: _PREVIEW_CACHE[k][2])
             _PREVIEW_CACHE.pop(oldest_tok, None)
+            _PREVIEW_REVIEW.pop(oldest_tok, None)
         _PREVIEW_CACHE[token] = (
             prev,
             raw,
@@ -498,6 +513,8 @@ def api_import_preview(
             detail="Uploaded statement exceeds 50 MB size limit.",
         )
     fname = file.filename or "upload.dat"
+    from chavanni.core.extensions import review as ext_review
+
     try:
         prev = preview_import_with_auto_unlock(
             conn,
@@ -512,6 +529,23 @@ def api_import_preview(
             mapping=parsed_mapping or None,
         )
     except (IngestionError, ValueError) as exc:
+        # A manual upload that cannot be previewed still stages durably and waits in Inbox →
+        # To review as a failed delivery (issue #204/#2).
+        try:
+            ext_review.record_manual_staging(
+                conn,
+                cfg,
+                raw,
+                fname,
+                source_kind=source_kind or None,
+                preview=None,
+                parse_status=(
+                    "needs_password" if isinstance(exc, PasswordRequiredError) else "failed"
+                ),
+                error=str(exc),
+            )
+        except Exception:  # noqa: BLE001 - never hide the original upload error
+            pass
         if isinstance(exc, MappingQuestionsError) and exc.from_saved:
             try:
                 detail = UnknownFileError(build_unknown_file_info(raw, fname)).detail()
@@ -524,7 +558,17 @@ def api_import_preview(
             )
             raise HTTPException(status_code=400, detail=detail) from exc
         raise _preview_error(exc, _known_pans(conn)) from exc
-    return _cache_preview_response(prev, raw, request, known_pans=_known_pans(conn))
+    resp = _cache_preview_response(prev, raw, request, known_pans=_known_pans(conn))
+    if not prev.already_imported:
+        try:
+            staged = ext_review.store_staged_bytes(cfg, raw, fname)
+            review_id, _summary = ext_review.link_manual_preview(
+                conn, cfg, staged, source_kind=prev.source_kind, preview=prev
+            )
+            remember_preview_review(resp.preview_token, review_id)
+        except Exception:  # noqa: BLE001 - staging bookkeeping must not hide a good preview
+            pass
+    return resp
 
 
 @router.post(
@@ -744,6 +788,14 @@ def api_import_commit(
     schedule_price_refresh_if_needed(cfg, conn)
     with _PREVIEW_LOCK:
         _PREVIEW_CACHE.pop(body.preview_token, None)
+        review_id = _PREVIEW_REVIEW.pop(body.preview_token, None)
+    if review_id is not None:
+        from chavanni.core.extensions import review as ext_review
+
+        try:
+            ext_review.mark_manual_commit(conn, review_id, res)
+        except Exception:  # noqa: BLE001 - the import is committed; keep its receipt best-effort
+            pass
     return ImportCommitResponse(
         import_file_id=res.import_file_id,
         file_sha256=res.file_sha256,
@@ -800,6 +852,12 @@ def api_reverse_import(
             status_code=400,
             detail=_file_error_text(str(exc), _known_pans(conn)),
         ) from exc
+    from chavanni.core.extensions import review as ext_review
+
+    try:
+        ext_review.mark_import_undone(conn, import_file_id)
+    except Exception:  # noqa: BLE001
+        pass
     schedule_price_refresh_if_needed(cfg, conn)
     known = _known_pans(conn)
     return ReverseImportDto(

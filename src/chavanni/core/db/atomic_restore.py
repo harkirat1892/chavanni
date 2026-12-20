@@ -725,6 +725,9 @@ def install_state_atomically(
                     ) from exc
             _inspect(staged_db, Path(label) if label else staged_db)
             _finish_running_jobs(staged_db)
+            from chavanni.core.extensions.tokens import pause_tokens_on_db
+
+            pause_tokens_on_db(staged_db)
             conn = sqlite3.connect(str(staged_db), isolation_level=None)
             try:
                 conn.execute("PRAGMA journal_mode = WAL")

@@ -191,10 +191,10 @@ def test_settings_api_creates_limited_expiring_tokens(env) -> None:
 # --- A limited token cannot read another PAN through any of the 13 tools ------------------------
 
 
-def test_there_are_exactly_the_thirteen_tools(env) -> None:
+def test_mcp_lists_the_read_and_write_tools(env) -> None:
     r = _rpc(env["client"], env["a"], "tools/list")
     names = {t["name"] for t in r.json()["result"]["tools"]}
-    assert names == set(TOOL_ARGS)
+    assert names == set(TOOL_ARGS) | {"submit_statement", "propose_change", "publish_report"}
 
 
 @pytest.mark.parametrize("tool", list(TOOL_ARGS))

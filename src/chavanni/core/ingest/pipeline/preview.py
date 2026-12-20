@@ -81,6 +81,11 @@ from chavanni.core.ingest.pipeline.common import (
     _user_suppressed_count_for_dedup,
     number_repeated_rows,
 )
+from chavanni.core.ingest.standard_statement import (
+    STANDARD_SOURCE_KIND,
+    is_standard_statement_bytes,
+    parse_standard_statement_bytes,
+)
 from chavanni.core.ledger.action_notes import share_action_statement_notes
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
@@ -206,6 +211,11 @@ def _detect_and_parse(
         raise IngestionError("Uploaded file is empty.")
     if looks_like_exported_ledger_csv(raw_bytes):
         raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
+    kind_hint = source_kind.strip().lower() if source_kind and source_kind.strip() else None
+    if kind_hint == STANDARD_SOURCE_KIND or (
+        kind_hint is None and is_standard_statement_bytes(raw_bytes)
+    ):
+        return parse_standard_statement_bytes(raw_bytes)
     if mapping is not None:
         detection = parser_registry.Detection(mapped.NAME, "column mapping supplied", 1.0)
         context = mapped.MappingParseContext(

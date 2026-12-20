@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chavanni.local/schemas/extension-manifest-v1.json",
+  "title": "Chavanni extension manifest (chavanni-extension.toml)",
+  "description": "TOML manifest fields accepted by Chavanni for chavanni/1. Secret fields are not allowed in settings.",
+  "type": "object",
+  "required": ["id", "version"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+    "version": {"type": "string", "maxLength": 40},
+    "contract": {"const": "chavanni/1"},
+    "scopes": {
+      "type": "object",
+      "properties": {
+        "read": {"type": "array", "items": {"type": "string"}},
+        "submit": {"type": "array", "items": {"enum": ["files", "statements"]}},
+        "propose": {"type": "array", "items": {"enum": ["corporate_action", "account_link", "isin_map"]}},
+        "publish": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "settings": {
+      "type": "object",
+      "description": "Flat map of setting name to {type, default?, description?, values?}. Secrets are refused; keep credentials in the extension.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {"enum": ["string", "number", "integer", "boolean", "list", "enum", "text"]},
+          "default": {},
+          "description": {"type": "string"},
+          "values": {"type": "array"}
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_file_bytes": {"type": "integer", "minimum": 1, "maximum": 52428800},
+        "allowed_extensions": {"type": "array", "items": {"type": "string"}},
+        "submissions_per_day": {"type": "integer", "minimum": 1},
+        "max_pending": {"type": "integer", "minimum": 1}
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"},
+          "label": {"type": "string"},
+          "when_offline": {"enum": ["disable", "queue"]},
+          "parameters": {"type": "object"},
+          "scopes": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

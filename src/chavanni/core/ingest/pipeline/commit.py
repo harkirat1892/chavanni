@@ -486,26 +486,35 @@ def commit_import(
         account_overrides=account_overrides,
     )
 
-    now = datetime.now(UTC).isoformat()
-    with write_tx(conn):
-        outcome = _import_transaction(
-            conn,
-            preview,
-            now=now,
-            pan_confirmations=confirmations,
-            include_conflicts=include_conflicts,
-            resolutions=resolutions,
-            group_answers=group_answers,
-            account_overrides=overrides,
-            force_reparse=force_reparse,
-        )
-
+    # Write the raw statement before the commit transaction: a crash can never leave a
+    # committed import whose saved file is missing (#204/#2).
     from chavanni.core.data_mode import guard_sample_write
+    from chavanni.core.extensions.staging import store_import_bytes
 
     config.ensure_dirs()
-    raw_dest = guard_sample_write(config, config.imports_dir / preview.file_sha256)
-    if not raw_dest.exists():
-        raw_dest.write_bytes(raw_bytes)
+    guard_sample_write(config, config.imports_dir / preview.file_sha256)
+    created_raw = store_import_bytes(config, preview.file_sha256, raw_bytes)
+
+    now = datetime.now(UTC).isoformat()
+    try:
+        with write_tx(conn):
+            outcome = _import_transaction(
+                conn,
+                preview,
+                now=now,
+                pan_confirmations=confirmations,
+                include_conflicts=include_conflicts,
+                resolutions=resolutions,
+                group_answers=group_answers,
+                account_overrides=overrides,
+                force_reparse=force_reparse,
+            )
+    except BaseException:
+        if created_raw:
+            from chavanni.core.extensions.staging import remove_orphan_import_bytes
+
+            remove_orphan_import_bytes(conn, config, preview.file_sha256)
+        raise
 
     return outcome.result
 
