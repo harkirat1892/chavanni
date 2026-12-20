@@ -1126,6 +1126,7 @@ function AddExtensionForm({
 }
 
 export const SettingsConnectionsTab: React.FC<{
+  sampleMode?: boolean;
   summary: SettingsSummaryResponse | null;
   extensions: ExtensionDto[];
   pendingCount: number;
@@ -1148,6 +1149,7 @@ export const SettingsConnectionsTab: React.FC<{
   setErrMsg: React.Dispatch<React.SetStateAction<string | null>>;
   setStatusMsg: React.Dispatch<React.SetStateAction<string | null>>;
 }> = ({
+  sampleMode = false,
   summary,
   extensions,
   pendingCount,
@@ -1174,6 +1176,19 @@ export const SettingsConnectionsTab: React.FC<{
     () => extensions.filter((e) => !e.revoked_at).length,
     [extensions]
   );
+
+  if (sampleMode) {
+    return (
+      <div role="note" className="cv-card p-5 space-y-2">
+        <h2 className="text-[16px] font-semibold">Connections</h2>
+        <p className="text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+          Extensions, action buttons and tokens apply to your real installation, so they are not
+          editable while sample data is active. Switch back to your real data to add or manage
+          connections.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

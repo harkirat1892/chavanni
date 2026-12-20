@@ -54,7 +54,14 @@ def _dict(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def touch_poll(conn: sqlite3.Connection, extension_id: str) -> None:
-    now = _now()
+    now_dt = _now_dt()
+    now = now_dt.isoformat()
+    cutoff = (now_dt - timedelta(seconds=5)).isoformat()
+    row = conn.execute(
+        "SELECT last_polled_at FROM extensions WHERE id = ?", (extension_id,)
+    ).fetchone()
+    if row is not None and row["last_polled_at"] and str(row["last_polled_at"]) > cutoff:
+        return
     with write_tx(conn):
         conn.execute(
             "UPDATE extensions SET last_polled_at = ?, last_seen_at = ? WHERE id = ?",
@@ -77,6 +84,14 @@ def online(conn: sqlite3.Connection, extension_id: str) -> bool:
 
 def expire_stale_invocations(conn: sqlite3.Connection) -> None:
     now = _now()
+    stale = conn.execute(
+        "SELECT 1 FROM ext_action_invocations WHERE "
+        "(status = 'claimed' AND claim_expires_at IS NOT NULL AND claim_expires_at <= ?) "
+        "OR (status = 'queued' AND expires_at IS NOT NULL AND expires_at <= ?) LIMIT 1",
+        (now, now),
+    ).fetchone()
+    if stale is None:
+        return
     with write_tx(conn):
         conn.execute(
             "UPDATE ext_action_invocations SET status = 'failed', error = ?, updated_at = ?, "
@@ -162,18 +177,18 @@ def claim_next_action(
     if ext_row is None or ext_row["revoked_at"] is not None:
         return None
     actions = {a.get("id"): a for a in loads(ext_row["actions_json"], []) if isinstance(a, dict)}
+    row = conn.execute(
+        """
+        SELECT * FROM ext_action_invocations
+        WHERE extension_id = ? AND status = 'queued'
+          AND (expires_at IS NULL OR expires_at > ?)
+        ORDER BY created_at, id LIMIT 1
+        """,
+        (identity.extension_id, now),
+    ).fetchone()
+    if row is None:
+        return None
     with write_tx(conn):
-        row = conn.execute(
-            """
-            SELECT * FROM ext_action_invocations
-            WHERE extension_id = ? AND status = 'queued'
-              AND (expires_at IS NULL OR expires_at > ?)
-            ORDER BY created_at, id LIMIT 1
-            """,
-            (identity.extension_id, now),
-        ).fetchone()
-        if row is None:
-            return None
         claimed_at = now
         claim_exp = (now_dt + timedelta(seconds=CLAIM_TIMEOUT_SECONDS)).isoformat()
         cur = conn.execute(

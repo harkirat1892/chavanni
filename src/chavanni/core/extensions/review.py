@@ -797,8 +797,6 @@ def submit_file(
     if pending is not None:
         revived = pending["status"] == "recovery"
         with write_tx(conn):
-            if old_to_supersede is not None:
-                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
             _insert_receipt(
                 conn,
                 receipt_id=rid,
@@ -813,6 +811,8 @@ def submit_file(
                 supersedes=supersedes,
                 metadata={"deduplicated": True},
             )
+            if old_to_supersede is not None:
+                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
             if revived:
                 conn.execute(
                     "UPDATE review_items SET status = 'needs_review', summary = ?, "
@@ -996,8 +996,6 @@ def submit_statement(
     if pending is not None:
         rid = _new_receipt_id()
         with write_tx(conn):
-            if old_to_supersede is not None:
-                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
             _insert_receipt(
                 conn,
                 receipt_id=rid,
@@ -1012,6 +1010,8 @@ def submit_statement(
                 supersedes=supersedes,
                 metadata={"deduplicated": True},
             )
+            if old_to_supersede is not None:
+                _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
             if pending["status"] == "recovery":
                 conn.execute(
                     "UPDATE review_items SET status = 'needs_review', summary = ?, "
@@ -1113,13 +1113,23 @@ def _may_close_review_item(
     return _other_pending_receipts(conn, review_id, exclude_receipt_id=exclude_receipt_id) == 0
 
 
+def _staged_sha_in_use(conn: sqlite3.Connection, sha: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM review_items WHERE sha256 = ? "
+        "AND status IN ('needs_review', 'needs_info', 'failed', 'recovery') LIMIT 1",
+        (sha,),
+    ).fetchone()
+    return row is not None
+
+
 def _delete_staged(conn: sqlite3.Connection, config: Config, sha: str | None) -> None:
-    if not sha:
+    if not sha or _staged_sha_in_use(conn, sha):
         return
     delete_staged(config, sha)
     cleanup_staged_row(conn, sha)
 
 
+@_serialized
 def cleanup_terminal_staged(conn: sqlite3.Connection, config: Config) -> None:
     """Remove staged bytes that no waiting review item needs any more."""
     rows = conn.execute(
@@ -1175,6 +1185,7 @@ def _statement_preview_summary(prev: ImportPreview, conn: sqlite3.Connection | N
         and prev.question_count == 0
         and prev.duplicate_count == 0
         and not prev.already_imported
+        and prev.export_archive is None
         and not any(
             getattr(u, "needs_confirmation", False)
             or getattr(u, "owner_conflict", None)
@@ -1236,6 +1247,50 @@ def fail_review_parse(conn: sqlite3.Connection, review_id: int, message: str) ->
             (json.dumps(summary), _now(), review_id),
         )
         _update_receipts_for_review(conn, review_id, "failed", "Could not read this statement.", error)
+
+
+def _extension_auto_apply_allowed(
+    conn: sqlite3.Connection, extension_id: str, now: str | None = None
+) -> bool:
+    """Auto-apply only for an unpaused, auto-clean extension with a live submitting token."""
+    ext = get_extension(conn, extension_id)
+    if ext is None:
+        return False
+    if ext.get("revoked_at") is not None or ext.get("paused_at") is not None:
+        return False
+    if ext.get("trust_level") != "auto_clean":
+        return False
+    scopes = tuple(str(x) for x in (ext.get("scopes") or []))
+    if not (
+        scope_granted(scopes, "submit:files")
+        or scope_granted(scopes, "submit:statements")
+    ):
+        return False
+    stamp = now or _now()
+    token = conn.execute(
+        "SELECT 1 FROM extension_tokens WHERE extension_id = ? AND revoked_at IS NULL "
+        "AND paused_at IS NULL AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+        (extension_id, stamp),
+    ).fetchone()
+    if token is None:
+        return False
+    legacy = conn.execute(
+        "SELECT legacy_mcp_token_id FROM extension_tokens WHERE extension_id = ? "
+        "AND revoked_at IS NULL AND paused_at IS NULL AND legacy_mcp_token_id IS NOT NULL LIMIT 1",
+        (extension_id,),
+    ).fetchone()
+    if legacy is not None:
+        mcp = conn.execute(
+            "SELECT revoked_at, paused_at, expires_at FROM mcp_tokens WHERE id = ?",
+            (int(legacy["legacy_mcp_token_id"]),),
+        ).fetchone()
+        if mcp is not None and (
+            mcp["revoked_at"] is not None
+            or mcp["paused_at"] is not None
+            or (mcp["expires_at"] is not None and str(mcp["expires_at"]) <= stamp)
+        ):
+            return False
+    return True
 
 
 def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int) -> dict[str, Any]:
@@ -1336,31 +1391,28 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
             _statement_detail_text(summary),
         )
     # Auto-apply clean files only for opt-in extensions and only files read by core parsers.
-    ext = get_extension(conn, str(item["extension_id"])) if item["extension_id"] else None
+    ext_id = str(item["extension_id"] or "")
     applied_result = None
     if (
-        ext is not None
-        and ext.get("revoked_at") is None
-        and ext.get("trust_level") == "auto_clean"
+        ext_id
         and summary.get("clean")
+        and prev.export_archive is None
         and prev.source_kind != STANDARD_SOURCE_KIND
         and not prev.already_imported
+        and _extension_auto_apply_allowed(conn, ext_id)
     ):
         with write_tx(conn):
-            current_ext = get_extension(conn, str(item["extension_id"])) if item["extension_id"] else None
-            if (
-                _item_waiting(conn, review_id)
-                and current_ext is not None
-                and current_ext.get("revoked_at") is None
-                and current_ext.get("trust_level") == "auto_clean"
-            ):
+            if _item_waiting(conn, review_id) and _extension_auto_apply_allowed(conn, ext_id):
                 try:
-                    applied_result = commit_import(conn, config, prev, raw)
+                    applied_result = commit_import(
+                        conn, config, prev, raw, review_id=review_id
+                    )
                 except Exception as exc:  # noqa: BLE001 - record the failure visibly for the owner
                     message = redact_text(str(exc))
                     summary.update({"parse_status": "failed", "auto_apply_failed": True, "error": message})
                     conn.execute(
-                        "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? "
+                        "WHERE id = ? AND status IN ('needs_review', 'needs_info', 'failed')",
                         (json.dumps(summary), _now(), review_id),
                     )
                     _update_receipts_for_review(
@@ -1372,8 +1424,6 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
                         extension_id=item["extension_id"],
                         payload={"receipt_id": item["receipt_id"], "review_id": review_id},
                     )
-                else:
-                    _mark_statement_applied_in_tx(conn, review_id, applied_result)
     if applied_result is not None:
         cleanup_terminal_staged(conn, config)
     return review_item_dto(conn, config, _review_row(conn, review_id))
@@ -1390,6 +1440,28 @@ def _statement_detail_text(summary: Mapping[str, Any]) -> str:
     if questions:
         parts.append(f"{questions} question(s)")
     return "Waiting in Inbox → To review (" + ", ".join(parts) + ")."
+
+
+_COMMITTABLE_REVIEW_STATUSES = ("needs_review", "needs_info", "failed")
+
+
+def _assert_statement_review_committable(
+    conn: sqlite3.Connection, review_id: int, file_sha256: str
+) -> sqlite3.Row:
+    """Validate a review item inside the commit transaction (race-safe)."""
+    row = conn.execute("SELECT * FROM review_items WHERE id = ?", (review_id,)).fetchone()
+    if row is None or row["kind"] != "statement":
+        raise IngestionError("This review item no longer exists.")
+    status = str(row["status"])
+    if status not in _COMMITTABLE_REVIEW_STATUSES:
+        raise IngestionError(
+            f"This review item is already {status}. Refresh the Inbox or upload the file again."
+        )
+    if row["sha256"] and str(row["sha256"]) != file_sha256:
+        raise IngestionError(
+            "The staged file no longer matches this review item. Upload it again."
+        )
+    return row
 
 
 def _mark_statement_applied_in_tx(
@@ -1409,11 +1481,14 @@ def _mark_statement_applied_in_tx(
             "already_imported": result.already_imported,
         }
     )
-    conn.execute(
+    cur = conn.execute(
         "UPDATE review_items SET status = 'applied', summary = ?, updated_at = ?, "
-        "decided_at = ? WHERE id = ?",
+        "decided_at = ? WHERE id = ? AND kind = 'statement' "
+        "AND status IN ('needs_review', 'needs_info', 'failed')",
         (json.dumps(summary), now, now, review_id),
     )
+    if cur.rowcount != 1:
+        raise IngestionError("This review item was already decided. Refresh the Inbox.")
     _update_receipts_for_review(
         conn,
         review_id,
@@ -1437,6 +1512,7 @@ def mark_manual_commit(
     cleanup_terminal_staged(conn, config)
 
 
+@_serialized
 def link_manual_preview(
     conn: sqlite3.Connection,
     config: Config,
@@ -2010,6 +2086,7 @@ def preview_statement_review_item(
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
     source_kind: str | None = None,
+    mapping: Mapping[str, object] | None = None,
 ) -> tuple[ImportPreview, bytes, str, sqlite3.Row]:
     """Re-read a staged statement review item from durable bytes for the existing preview UI."""
     item = _review_row(conn, review_id)
@@ -2039,6 +2116,7 @@ def preview_statement_review_item(
         force_reparse=False,
         pan_confirmations=pan_confirmations,
         account_overrides=account_overrides,
+        mapping=mapping,
     )
     summary = _statement_preview_summary(prev, conn)
     summary["source_kind"] = prev.source_kind
@@ -2614,6 +2692,7 @@ __all__ = [
     "reject_items",
     "review_item_dto",
     "save_statement_password_state",
+    "stage_manual_preview",
     "submit_change",
     "submit_file",
     "submit_statement",
@@ -2621,6 +2700,23 @@ __all__ = [
     "withdraw_receipt",
     "resume_pending_parses",
 ]
+
+
+@_serialized
+def stage_manual_preview(
+    conn: sqlite3.Connection,
+    config: Config,
+    raw: bytes,
+    filename: str,
+    *,
+    source_kind: str | None = None,
+    preview: ImportPreview | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Store bytes and create/refresh the review item under the staging lock."""
+    staged = store_staged_bytes(config, raw, filename)
+    return link_manual_preview(
+        conn, config, staged, source_kind=source_kind, preview=preview
+    )
 
 
 def record_manual_staging(
@@ -2636,12 +2732,11 @@ def record_manual_staging(
 ) -> int | None:
     """Stage a manual upload durably and keep its To review item (even when parsing fails)."""
     try:
-        staged = store_staged_bytes(config, raw, filename)
+        review_id, summary = stage_manual_preview(
+            conn, config, raw, filename, source_kind=source_kind, preview=preview
+        )
     except StagingError:
         return None
-    review_id, summary = link_manual_preview(
-        conn, config, staged, source_kind=source_kind, preview=preview
-    )
     if parse_status is not None or error is not None:
         summary = dict(summary)
         if parse_status:

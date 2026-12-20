@@ -1310,6 +1310,17 @@ export const App: React.FC = () => {
                 const body: Record<string, unknown> = {};
                 const pw = fd.get("password");
                 if (typeof pw === "string" && pw) body.password = pw;
+                const sourceKind = fd.get("source_kind");
+                if (typeof sourceKind === "string" && sourceKind) body.source_kind = sourceKind;
+                const mappingRaw = fd.get("mapping");
+                if (typeof mappingRaw === "string" && mappingRaw) {
+                  try {
+                    const parsed = JSON.parse(mappingRaw);
+                    if (parsed && typeof parsed === "object") body.mapping = parsed;
+                  } catch {
+                    // Ignore malformed mapping; the ordinary preview error path handles it.
+                  }
+                }
                 for (const key of ["pan_confirmations", "account_overrides"]) {
                   const raw = fd.get(key);
                   if (typeof raw === "string" && raw) {

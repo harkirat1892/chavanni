@@ -24,6 +24,7 @@ from chavanni.core.extensions.manifest import (
 from chavanni.core.extensions.scopes import (
     CONTRACT_VERSION,
     normalize_scopes,
+    scope_granted,
 )
 
 TRUST_LEVELS = ("review", "auto_clean", "never_auto")
@@ -428,6 +429,23 @@ def update_extension(
     return get_extension(conn, extension_id) or {}
 
 
+def _intersect_scopes(task_scopes: Sequence[str], ext_scopes: Sequence[str]) -> tuple[str, ...]:
+    """Effective task scopes: the task grant narrowed by the extension's current approval."""
+    current = {str(s) for s in ext_scopes}
+    granted: list[str] = []
+    for raw in task_scopes:
+        scope = str(raw)
+        if scope.endswith(":*"):
+            if scope in current:
+                granted.append(scope)
+            else:
+                prefix = scope[:-1]
+                granted.extend(s for s in current if s.startswith(prefix) and not s.endswith(":*"))
+        elif scope_granted(current, scope):
+            granted.append(scope)
+    return tuple(dict.fromkeys(granted))
+
+
 def resolve_token(conn: sqlite3.Connection, raw_token: str) -> ExtensionIdentity | None:
     """Verify an extension or task Bearer token read-only; returns the caller's identity."""
     token = (raw_token or "").strip()
@@ -460,16 +478,27 @@ def resolve_token(conn: sqlite3.Connection, raw_token: str) -> ExtensionIdentity
             return None
         token_row = conn.execute(
             "SELECT * FROM extension_tokens WHERE extension_id = ? AND revoked_at IS NULL "
+            "AND paused_at IS NULL AND (expires_at IS NULL OR expires_at > ?) "
             "ORDER BY id DESC LIMIT 1",
-            (row["extension_id"],),
+            (row["extension_id"], now),
         ).fetchone()
-        if token_row is not None and (
-            token_row["paused_at"] is not None
-            or (token_row["expires_at"] is not None and str(token_row["expires_at"]) <= now)
-        ):
-            # A paused/expired primary token blocks task-scoped reads too.
+        if token_row is None:
+            # No live primary token remains: task-scoped calls stop too.
             return None
-        scopes = tuple(str(s) for s in loads(row["scopes"], []))
+        if token_row["legacy_mcp_token_id"] is not None:
+            mcp = conn.execute(
+                "SELECT revoked_at, paused_at, expires_at FROM mcp_tokens WHERE id = ?",
+                (int(token_row["legacy_mcp_token_id"]),),
+            ).fetchone()
+            if mcp is not None and (
+                mcp["revoked_at"] is not None
+                or mcp["paused_at"] is not None
+                or (mcp["expires_at"] is not None and str(mcp["expires_at"]) <= now)
+            ):
+                return None
+        ext_scopes = tuple(str(s) for s in loads(ext["scopes"], []))
+        task_scopes = tuple(str(s) for s in loads(row["scopes"], []))
+        scopes = _intersect_scopes(task_scopes, ext_scopes)
         return ExtensionIdentity(
             token_id=None,
             extension_id=str(ext["id"]),
@@ -477,7 +506,7 @@ def resolve_token(conn: sqlite3.Connection, raw_token: str) -> ExtensionIdentity
             scopes=scopes,
             allowed_pan_ids=(
                 tuple(loads(token_row["allowed_pan_ids"], []) or [])
-                if token_row is not None and token_row["allowed_pan_ids"] is not None
+                if token_row["allowed_pan_ids"] is not None
                 else None
             ),
             trust_level=str(ext["trust_level"]),
@@ -528,44 +557,58 @@ def resolve_token(conn: sqlite3.Connection, raw_token: str) -> ExtensionIdentity
     )
 
 
+def _stale_timestamp(value: object, *, now_dt: datetime, seconds: float) -> bool:
+    if value is None:
+        return True
+    try:
+        then = datetime.fromisoformat(str(value))
+        if then.tzinfo is None:
+            then = then.replace(tzinfo=UTC)
+        return (now_dt - then).total_seconds() >= seconds
+    except ValueError:
+        return True
+
+
 def touch_token(
     conn: sqlite3.Connection, identity: ExtensionIdentity, *, version_header: str | None = None
 ) -> None:
     """Record last_used_at (throttled) and the extension's last_seen_at."""
-    now = _now()
-    with write_tx(conn):
-        conn.execute(
-            "UPDATE extensions SET last_seen_at = ? WHERE id = ?",
-            (now, identity.extension_id),
+    now_dt = datetime.now(UTC)
+    now = now_dt.isoformat()
+    ext_row = conn.execute(
+        "SELECT last_seen_at FROM extensions WHERE id = ?", (identity.extension_id,)
+    ).fetchone()
+    need_seen = ext_row is not None and _stale_timestamp(
+        ext_row["last_seen_at"], now_dt=now_dt, seconds=5
+    )
+    token_stale = False
+    if identity.token_id is not None:
+        row = conn.execute(
+            "SELECT last_used_at FROM extension_tokens WHERE id = ?", (identity.token_id,)
+        ).fetchone()
+        token_stale = row is not None and _stale_timestamp(
+            row["last_used_at"], now_dt=now_dt, seconds=60
         )
-        if identity.token_id is not None:
-            row = conn.execute(
-                "SELECT last_used_at FROM extension_tokens WHERE id = ?", (identity.token_id,)
-            ).fetchone()
-            stale = True
-            if row is not None and row["last_used_at"]:
-                try:
-                    stale = (
-                        datetime.now(UTC) - datetime.fromisoformat(str(row["last_used_at"]))
-                    ).total_seconds() >= 60
-                except ValueError:
-                    stale = True
-            if stale:
-                conn.execute(
-                    "UPDATE extension_tokens SET last_used_at = ? WHERE id = ?",
-                    (now, identity.token_id),
-                )
-                conn.execute(
-                    "UPDATE extensions SET last_seen_at = ? WHERE id = ?",
-                    (now, identity.extension_id),
-                )
-        if version_header and _reported_version(version_header) != identity.version:
-            reported = _reported_version(version_header)
-            if reported:
-                conn.execute(
-                    "UPDATE extensions SET version = ?, updated_at = ? WHERE id = ?",
-                    (reported, now, identity.extension_id),
-                )
+    reported = _reported_version(version_header) if version_header else ""
+    version_changed = bool(reported) and reported != identity.version
+    if not (need_seen or token_stale or version_changed):
+        return
+    with write_tx(conn):
+        if need_seen or token_stale:
+            conn.execute(
+                "UPDATE extensions SET last_seen_at = ? WHERE id = ?",
+                (now, identity.extension_id),
+            )
+        if token_stale and identity.token_id is not None:
+            conn.execute(
+                "UPDATE extension_tokens SET last_used_at = ? WHERE id = ?",
+                (now, identity.token_id),
+            )
+        if version_changed:
+            conn.execute(
+                "UPDATE extensions SET version = ?, updated_at = ? WHERE id = ?",
+                (reported, now, identity.extension_id),
+            )
 
 
 def _reported_version(header: str) -> str:

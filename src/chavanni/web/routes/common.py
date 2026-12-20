@@ -53,6 +53,10 @@ _STAMP_SQL: dict[str, str] = {
         WHERE i.isin IN (SELECT isin FROM price_feed_candidates)
         ORDER BY i.rowid
     """,
+    # Review links shown on Data Health point at the first pending queue item for an instrument
+    # or account; queue/change-set changes must invalidate the cached report.
+    "review_items": 'SELECT * FROM "review_items" ORDER BY id',
+    "change_sets": 'SELECT * FROM "change_sets" ORDER BY id',
 }
 
 

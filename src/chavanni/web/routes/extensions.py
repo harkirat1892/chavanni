@@ -376,6 +376,20 @@ def ext_statement_schema(request: Request) -> dict[str, Any]:
     return statement_json_schema()
 
 
+def _claim_action_once(cfg: Config, request: Request) -> dict[str, Any] | None:
+    conn = connect_rw(cfg.db_path)
+    try:
+        identity = _ext_identity(request, conn)
+        if identity.is_task:
+            raise HTTPException(
+                status_code=403,
+                detail="A task-scoped token cannot long-poll for new actions.",
+            )
+        return ext_actions.claim_next_action(conn, identity)
+    finally:
+        conn.close()
+
+
 @router.get("/api/ext/actions/next", tags=["extensions"])
 async def ext_actions_next(
     request: Request, wait: float = Query(default=0.0, ge=0.0, le=30.0)
@@ -383,22 +397,12 @@ async def ext_actions_next(
     cfg = get_real_config(request)
     deadline = asyncio.get_running_loop().time() + float(wait)
     while True:
-        conn = connect_rw(cfg.db_path)
-        try:
-            identity = _ext_identity(request, conn)
-            if identity.is_task:
-                raise HTTPException(
-                    status_code=403,
-                    detail="A task-scoped token cannot long-poll for new actions.",
-                )
-            claimed = ext_actions.claim_next_action(conn, identity)
-        finally:
-            conn.close()
+        claimed = await asyncio.to_thread(_claim_action_once, cfg, request)
         if claimed is not None:
             return {"invocation": claimed}
         if asyncio.get_running_loop().time() >= deadline:
             return {"invocation": None}
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.25)
 
 
 def _task_identity(request: Request, conn: sqlite3.Connection) -> ExtensionIdentity:
@@ -729,24 +733,36 @@ async def inbox_review_statement_preview(
                 data = parsed
         except (UnicodeDecodeError, ValueError):
             data = {}
+    from chavanni.web.routes.imports import (
+        _parse_account_overrides,
+        _parse_confirmations,
+        _parse_form_object,
+    )
+
     with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         password = data.get("password") or None
         pan_confirmations: dict[str, str] | None = None
         account_overrides: dict[str, int] | None = None
         if isinstance(data.get("pan_confirmations"), dict):
-            pan_confirmations = {
-                str(k): str(v) for k, v in data["pan_confirmations"].items()
-            }
+            pan_confirmations = _parse_confirmations(
+                json.dumps(data["pan_confirmations"])
+            )
         if isinstance(data.get("account_overrides"), dict):
-            try:
-                account_overrides = {
-                    str(k): int(v)
-                    for k, v in data["account_overrides"].items()
-                    if v is not None
-                }
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail="account_overrides must be ids.") from exc
+            account_overrides = _parse_account_overrides(
+                json.dumps(data["account_overrides"])
+            )
+        mapping_raw = data.get("mapping")
+        mapping: dict[str, object] | None = None
+        if isinstance(mapping_raw, str) and mapping_raw:
+            mapping = _parse_form_object(mapping_raw, "mapping")
+        elif isinstance(mapping_raw, dict):
+            mapping = {str(k): v for k, v in mapping_raw.items()}
+        elif mapping_raw is not None:
+            raise HTTPException(status_code=400, detail="mapping must be a JSON object.")
+        source_kind = data.get("source_kind")
+        if source_kind is not None and not isinstance(source_kind, str):
+            raise HTTPException(status_code=400, detail="source_kind must be text.")
         try:
             prev, raw, _filename, _item = ext_review.preview_statement_review_item(
                 conn,
@@ -755,6 +771,8 @@ async def inbox_review_statement_preview(
                 password=password,
                 pan_confirmations=pan_confirmations,
                 account_overrides=account_overrides,
+                source_kind=source_kind or None,
+                mapping=mapping,
             )
         except PasswordRequiredError as exc:
             ext_review.save_statement_password_state(conn, review_id, str(exc))

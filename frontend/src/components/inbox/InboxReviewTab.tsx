@@ -275,6 +275,10 @@ export const InboxReviewTab: React.FC<{
       });
       await onRefresh();
     } catch (err) {
+      setChoiceDraft((prev) => ({
+        ...prev,
+        [item.id]: item.change?.owner_choice_value ?? "",
+      }));
       setLocalError(err instanceof Error ? err.message : "Could not refresh the preview.");
     } finally {
       setBusy(null);
@@ -448,6 +452,9 @@ export const InboxReviewTab: React.FC<{
               const change = item.change;
               const choiceValue =
                 choiceDraft[item.id] ?? change?.owner_choice_value ?? "";
+              const choiceMismatch =
+                Boolean(change?.owner_choice) &&
+                choiceValue !== (change?.owner_choice_value ?? "");
               return (
                 <li
                   key={item.id}
@@ -610,7 +617,7 @@ export const InboxReviewTab: React.FC<{
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            disabled={busy !== null}
+                            disabled={busy !== null || choiceMismatch}
                             onClick={() => void approveChange(item)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50"
                           >
@@ -643,6 +650,11 @@ export const InboxReviewTab: React.FC<{
                             >
                               Reject
                             </button>
+                          )}
+                          {choiceMismatch && (
+                            <span role="status" className="text-[11.5px] text-[var(--cv-warning)]">
+                              Refresh the preview for the selected choice before applying.
+                            </span>
                           )}
                         </div>
                       )}

@@ -465,9 +465,23 @@ def commit_import(
 ) -> ImportResult:
     """Atomically commit a previewed import in one BEGIN IMMEDIATE transaction."""
     if preview.export_archive is not None:
-        return commit_ledger_export(conn, preview, preview.export_archive)
+        if review_id is None:
+            return commit_ledger_export(conn, preview, preview.export_archive)
+        from chavanni.core.extensions.review import (
+            _assert_statement_review_committable,
+            _mark_statement_applied_in_tx,
+            cleanup_terminal_staged,
+        )
+
+        with write_tx(conn):
+            _assert_statement_review_committable(conn, review_id, preview.file_sha256)
+            result = commit_ledger_export(conn, preview, preview.export_archive)
+            _mark_statement_applied_in_tx(conn, review_id, result)
+        if not conn.in_transaction:
+            cleanup_terminal_staged(conn, config)
+        return result
     if preview.already_imported and preview.existing_import_id is not None:
-        return ImportResult(
+        result = ImportResult(
             import_file_id=preview.existing_import_id,
             file_sha256=preview.file_sha256,
             already_imported=True,
@@ -476,6 +490,19 @@ def commit_import(
             inserted_snapshots=0,
             warnings=preview.warnings,
         )
+        if review_id is not None:
+            from chavanni.core.extensions.review import (
+                _assert_statement_review_committable,
+                _mark_statement_applied_in_tx,
+                cleanup_terminal_staged,
+            )
+
+            with write_tx(conn):
+                _assert_statement_review_committable(conn, review_id, preview.file_sha256)
+                _mark_statement_applied_in_tx(conn, review_id, result)
+            if not conn.in_transaction:
+                cleanup_terminal_staged(conn, config)
+        return result
 
     resolutions, group_answers, overrides, confirmations = prepare_commit(
         conn,
@@ -499,6 +526,14 @@ def commit_import(
     now = datetime.now(UTC).isoformat()
     try:
         with write_tx(conn):
+            if review_id is not None:
+                from chavanni.core.extensions.review import (
+                    _assert_statement_review_committable,
+                )
+
+                _assert_statement_review_committable(
+                    conn, review_id, preview.file_sha256
+                )
             outcome = _import_transaction(
                 conn,
                 preview,
@@ -521,7 +556,7 @@ def commit_import(
             remove_orphan_import_bytes(conn, config, preview.file_sha256)
         raise
 
-    if review_id is not None:
+    if review_id is not None and not conn.in_transaction:
         from chavanni.core.extensions.review import cleanup_terminal_staged
 
         cleanup_terminal_staged(conn, config)

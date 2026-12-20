@@ -561,9 +561,8 @@ def api_import_preview(
     resp = _cache_preview_response(prev, raw, request, known_pans=_known_pans(conn))
     if not prev.already_imported:
         try:
-            staged = ext_review.store_staged_bytes(cfg, raw, fname)
-            review_id, _summary = ext_review.link_manual_preview(
-                conn, cfg, staged, source_kind=prev.source_kind, preview=prev
+            review_id, _summary = ext_review.stage_manual_preview(
+                conn, cfg, raw, fname, source_kind=prev.source_kind, preview=prev
             )
             remember_preview_review(resp.preview_token, review_id)
         except Exception:  # noqa: BLE001 - staging bookkeeping must not hide a good preview

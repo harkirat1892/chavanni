@@ -1180,3 +1180,130 @@ def test_recovery_item_revives_on_resend(world: World) -> None:
         i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == item["id"]
     )
     assert item["status"] in ("needs_review", "needs_info")
+
+
+def test_review_commit_rechecks_state_inside_transaction(world: World) -> None:
+    """A decision racing the commit must not write the ledger or overwrite review status."""
+    from chavanni.core.extensions import review as ext_review
+    from chavanni.core.ingest.models import IngestionError
+    from chavanni.core.ingest.pipeline import commit_import, preview_import
+
+    client = _client(world)
+    reg = _register(client, manifest=None, name="Race", scopes=["submit:files"])
+    headers = _ext_headers(reg)
+    csv_bytes = (
+        b"account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,institution\n"
+        b"R1,QQQQQ1111Q,equity,INE000A01031,RACE,Race Ltd,BUY,2026-11-01,10,100,1000,0,Example Broking\n"
+    )
+    r = client.post(
+        "/api/ext/files",
+        files={"file": ("race.csv", csv_bytes, "text/csv")},
+        data={"retry_key": "race-1"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    review_id = r.json()["review_id"]
+    prev, raw, _fname, _item = ext_review.preview_statement_review_item(
+        world.conn, world.cfg, review_id
+    )
+    assert prev.new_count == 1
+    ext_review.reject_items(world.conn, world.cfg, [review_id], "owner rejected")
+    # Simulate the commit winning the route check but losing the race to the reject.
+    with pytest.raises(IngestionError):
+        commit_import(world.conn, world.cfg, prev, raw, review_id=review_id)
+    assert client.get("/api/imports").json() == []
+    status = world.conn.execute(
+        "SELECT status FROM review_items WHERE id = ?", (review_id,)
+    ).fetchone()["status"]
+    assert status == "rejected"
+    # The same check refuses a preview whose review item was withdrawn.
+    r = client.post(
+        "/api/ext/files",
+        files={"file": ("race.csv", csv_bytes, "text/csv")},
+        data={"retry_key": "race-2"},
+        headers=headers,
+    )
+    # Same file hash after rejection is a closed duplicate, not reopened.
+    assert r.status_code == 201 and r.json()["status"] == "rejected"
+    # Archive previews are never clean (cannot auto-apply).
+    from dataclasses import replace as dc_replace
+
+    plain = preview_import(
+        world.conn,
+        b"account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,institution\n"
+        b"A1,QQQQQ1111Q,equity,INE000A01019,ALPHA,Alpha Ltd,BUY,2026-11-01,1,10,10,0,Example Broking\n",
+        "alpha.csv",
+    )
+    assert ext_review._statement_preview_summary(plain, world.conn)["clean"] is True
+    archive_like = dc_replace(plain, export_archive=object())
+    assert ext_review._statement_preview_summary(archive_like, world.conn)["clean"] is False
+
+
+def test_identical_supersede_keeps_review_item_pending(world: World) -> None:
+    client = _client(world)
+    reg = _register(client, manifest=None, name="Supersede", scopes=["submit:files"])
+    headers = _ext_headers(reg)
+    csv_bytes = Path("tests/fixtures/chavanni_universal.csv").read_bytes()
+    r = client.post(
+        "/api/ext/files",
+        files={"file": ("universal.csv", csv_bytes, "text/csv")},
+        data={"retry_key": "same-1"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    old = r.json()
+    review_id = old["review_id"]
+    r = client.post(
+        "/api/ext/files",
+        files={"file": ("universal.csv", csv_bytes, "text/csv")},
+        data={"retry_key": "same-2", "supersedes": old["id"]},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    new = r.json()
+    assert new["review_id"] == review_id and new["status"] == "needs_review"
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == review_id
+    )
+    assert item["status"] in ("needs_review", "needs_info")
+
+
+def test_task_token_intersects_current_scopes_and_needs_live_primary(world: World) -> None:
+    client = _client(world)
+    reg = _register(client)
+    headers = _ext_headers(reg)
+    ext_id = reg["extension"]["id"]
+    r = client.post(f"/api/settings/extensions/{ext_id}/actions/sync_later", json={}, headers=ORIGIN)
+    assert r.status_code == 200
+    claim = client.get("/api/ext/actions/next?wait=0", headers=headers).json()["invocation"]
+    assert claim is not None
+    task_headers = dict(headers, Authorization=f"Bearer {claim['task_token']}")
+    assert client.post(
+        "/api/ext/read/get_realized_gains", json={}, headers=task_headers
+    ).status_code == 200
+    # Narrow the owner-approved scopes while the action is in flight.
+    r = client.patch(
+        f"/api/settings/extensions/{ext_id}",
+        json={"scopes": ["read:holdings", "submit:files"]},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert client.post(
+        "/api/ext/read/get_realized_gains", json={}, headers=task_headers
+    ).status_code == 403
+    assert client.post(
+        "/api/ext/read/get_holdings", json={}, headers=task_headers
+    ).status_code == 200
+    # Revoking the last primary token stops the in-flight task token too.
+    ext = next(
+        e for e in client.get("/api/settings/extensions").json()["extensions"] if e["id"] == ext_id
+    )
+    token_ids = [t["id"] for t in ext["tokens"] if not t["revoked_at"]]
+    assert token_ids
+    for token_id in token_ids:
+        assert client.delete(
+            f"/api/settings/extensions/{ext_id}/tokens/{token_id}", headers=ORIGIN
+        ).status_code == 200
+    assert client.post(
+        "/api/ext/read/get_holdings", json={}, headers=task_headers
+    ).status_code == 401
