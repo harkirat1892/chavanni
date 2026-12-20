@@ -1601,8 +1601,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Ext Patch Settings */
-        patch: operations["ext_patch_settings_api_ext_settings_patch"];
+        patch?: never;
         trace?: never;
     };
     "/api/ext/schema/statement": {
@@ -10642,43 +10641,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-        };
-    };
-    ext_patch_settings_api_ext_settings_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
