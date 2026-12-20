@@ -41,7 +41,7 @@ def _hash(raw: str) -> str:
 
 
 def _json(value: object) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return json.dumps(value, separators=(",", ":"))
 
 
 def loads(text: object, default: object) -> object:
@@ -137,7 +137,11 @@ def register_extension(
         actions = []
         limits = dict(DEFAULT_LIMITS)
         raw_manifest = {}
-    if conn.execute("SELECT 1 FROM extensions WHERE id = ?", (ext_id,)).fetchone():
+    existing_ext = conn.execute(
+        "SELECT id, revoked_at FROM extensions WHERE id = ?", (ext_id,)
+    ).fetchone()
+    reconnecting = existing_ext is not None and existing_ext["revoked_at"] is not None
+    if existing_ext is not None and not reconnecting:
         raise ManifestError(
             f"An extension with id '{ext_id}' is already connected. Revoke it first or use a new id."
         )
@@ -154,32 +158,60 @@ def register_extension(
     prefix = raw_token[:12]
     token_label = " ".join(str(label or clean_name).split())[:200]
     with write_tx(conn):
-        conn.execute(
-            """
-            INSERT INTO extensions (
-                id, name, version, contract_version, manifest_json, requested_scopes, scopes,
-                trust_level, settings_schema, settings_values, actions_json, limits_json,
-                expected_interval_hours, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                ext_id,
-                clean_name,
-                version,
-                CONTRACT_VERSION,
-                _json(raw_manifest),
-                _json(requested),
-                _json(approved),
-                trust_level,
-                _json(schema),
-                _json(values),
-                _json(actions),
-                _json(limits),
-                int(expected_interval_hours) if expected_interval_hours is not None else None,
-                now,
-                now,
-            ),
-        )
+        if reconnecting:
+            conn.execute(
+                """
+                UPDATE extensions SET name = ?, version = ?, contract_version = ?, manifest_json = ?,
+                    requested_scopes = ?, scopes = ?, trust_level = ?, settings_schema = ?,
+                    settings_values = ?, actions_json = ?, limits_json = ?,
+                    expected_interval_hours = ?, updated_at = ?, last_seen_at = NULL,
+                    last_polled_at = NULL, paused_at = NULL, revoked_at = NULL
+                WHERE id = ?
+                """,
+                (
+                    clean_name,
+                    version,
+                    CONTRACT_VERSION,
+                    _json(raw_manifest),
+                    _json(requested),
+                    _json(approved),
+                    trust_level,
+                    _json(schema),
+                    _json(values),
+                    _json(actions),
+                    _json(limits),
+                    int(expected_interval_hours) if expected_interval_hours is not None else None,
+                    now,
+                    ext_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO extensions (
+                    id, name, version, contract_version, manifest_json, requested_scopes, scopes,
+                    trust_level, settings_schema, settings_values, actions_json, limits_json,
+                    expected_interval_hours, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ext_id,
+                    clean_name,
+                    version,
+                    CONTRACT_VERSION,
+                    _json(raw_manifest),
+                    _json(requested),
+                    _json(approved),
+                    trust_level,
+                    _json(schema),
+                    _json(values),
+                    _json(actions),
+                    _json(limits),
+                    int(expected_interval_hours) if expected_interval_hours is not None else None,
+                    now,
+                    now,
+                ),
+            )
         cur = conn.execute(
             """
             INSERT INTO extension_tokens (
@@ -226,17 +258,20 @@ def update_manifest(
         {k: v for k, v in loads(ext["settings_values"], {}).items() if k in manifest.settings_schema.get("properties", {})},
     )
     now = _now()
+    old_scopes = [str(s) for s in loads(ext["scopes"], [])]
+    kept_scopes = [s for s in old_scopes if s in set(requested)]
     with write_tx(conn):
         conn.execute(
             """
             UPDATE extensions SET version = ?, manifest_json = ?, requested_scopes = ?,
-                settings_schema = ?, settings_values = ?, actions_json = ?, limits_json = ?,
-                updated_at = ? WHERE id = ?
+                scopes = ?, settings_schema = ?, settings_values = ?, actions_json = ?,
+                limits_json = ?, updated_at = ? WHERE id = ?
             """,
             (
                 manifest.version,
                 _json(manifest.as_dict()),
                 _json(requested),
+                _json(kept_scopes),
                 _json(manifest.settings_schema),
                 _json(values),
                 _json([a.as_dict() for a in manifest.actions]),
@@ -245,6 +280,12 @@ def update_manifest(
                 extension_id,
             ),
         )
+    emit_event(
+        conn,
+        "settings.changed",
+        extension_id=extension_id,
+        payload={"id": extension_id, "manifest_version": manifest.version},
+    )
     return get_extension(conn, extension_id) or {}
 
 
@@ -415,7 +456,7 @@ def resolve_token(conn: sqlite3.Connection, raw_token: str) -> ExtensionIdentity
         ext = conn.execute(
             "SELECT * FROM extensions WHERE id = ?", (row["extension_id"],)
         ).fetchone()
-        if ext is None or ext["revoked_at"] is not None:
+        if ext is None or ext["revoked_at"] is not None or ext["paused_at"] is not None:
             return None
         token_row = conn.execute(
             "SELECT * FROM extension_tokens WHERE extension_id = ? AND revoked_at IS NULL "
@@ -445,7 +486,7 @@ def resolve_token(conn: sqlite3.Connection, raw_token: str) -> ExtensionIdentity
     rows = conn.execute(
         """
         SELECT t.*, e.version AS ext_version, e.scopes AS ext_scopes,
-               e.trust_level, e.revoked_at AS ext_revoked_at,
+               e.trust_level, e.revoked_at AS ext_revoked_at, e.paused_at AS ext_paused_at,
                m.revoked_at AS mcp_revoked_at, m.expires_at AS mcp_expires_at,
                m.paused_at AS mcp_paused_at
         FROM extension_tokens t
@@ -462,6 +503,8 @@ def resolve_token(conn: sqlite3.Connection, raw_token: str) -> ExtensionIdentity
     if row is None:
         return None
     if row["revoked_at"] is not None or row["ext_revoked_at"] is not None:
+        return None
+    if row["ext_paused_at"] is not None:
         return None
     if row["paused_at"] is not None or row["mcp_paused_at"] is not None:
         return None
@@ -535,7 +578,8 @@ def _reported_version(header: str) -> str:
 def revoke_token(conn: sqlite3.Connection, token_id: int) -> bool:
     now = _now()
     row = conn.execute(
-        "SELECT extension_id FROM extension_tokens WHERE id = ?", (token_id,)
+        "SELECT extension_id, legacy_mcp_token_id FROM extension_tokens WHERE id = ?",
+        (token_id,),
     ).fetchone()
     if row is None:
         return False
@@ -546,6 +590,11 @@ def revoke_token(conn: sqlite3.Connection, token_id: int) -> bool:
         )
         if cur.rowcount == 0:
             return False
+        if row["legacy_mcp_token_id"] is not None:
+            conn.execute(
+                "UPDATE mcp_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (now, int(row["legacy_mcp_token_id"])),
+            )
         if row["extension_id"]:
             _cancel_extension_work(conn, str(row["extension_id"]), now)
     return True

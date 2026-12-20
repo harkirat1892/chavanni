@@ -211,6 +211,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
           )}
 
           <ExtensionCards attachType="page" attachId="reconcile" privacy={privacy} />
+          <ExtensionCards attachType="account" privacy={privacy} />
 
           <div className="cv-card overflow-x-auto" tabIndex={0} aria-label="Reconcile statement balances">
             <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">

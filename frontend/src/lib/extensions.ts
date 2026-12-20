@@ -305,7 +305,13 @@ export function statementSummaryText(summary: Record<string, unknown>): string {
   return parts.join(" · ");
 }
 
-function operationSummary(op: Record<string, unknown>): string {
+function instrumentName(change: ChangeInfo | null | undefined, id: unknown): string {
+  const numeric = Number(id);
+  const account = (change?.preview?.accounts ?? []).find((a) => a.instrument_id === numeric);
+  return account?.instrument_name || (Number.isFinite(numeric) ? `holding #${numeric}` : "holding");
+}
+
+export function operationSummary(op: Record<string, unknown>, change?: ChangeInfo | null): string {
   const kind = String(op.kind || "");
   if (kind === "account_link") {
     const target = op.target_kind ? String(op.target_kind) : "link";
@@ -315,20 +321,24 @@ function operationSummary(op: Record<string, unknown>): string {
       : `Link account #${op.account_id} (${target})`;
   }
   if (kind === "corporate_action") {
-    const actionKind = String(op.action_kind || "corporate action").replace(/_/g, " ");
+    const rawKind = String(op.action_kind || "");
+    const chooser = rawKind === "$choice" || rawKind === "owner_choice";
+    const actionKind = chooser
+      ? "Split or bonus"
+      : rawKind.replace(/_/g, " ").toLowerCase() || "Corporate action";
     const num = op.ratio_num ?? "1";
     const den = op.ratio_den ?? "1";
     const ratio =
-      op.action_kind && !["ISIN_CHANGE"].includes(String(op.action_kind))
+      rawKind && !["ISIN_CHANGE"].includes(rawKind) && !chooser
         ? ` ${num}:${den}`
+        : chooser
+        ? ` (price fell ${num}:${den})`
         : "";
     const extra = op.new_isin ? ` → ${op.new_isin}` : "";
-    return `${actionKind}${ratio} on holding #${op.instrument_id}${extra} (ex ${op.ex_date || "?"})${
-      op.action_kind === "ISIN_CHANGE" ? "" : ""
-    }`;
+    return `${actionKind}${ratio} on ${instrumentName(change, op.instrument_id)}${extra} (ex ${op.ex_date || "?"})`;
   }
   if (kind === "isin_map") {
-    return `Map holding #${op.old_instrument_id ?? op.instrument_id} to ISIN ${op.new_isin} (from ${op.ex_date || "?"})`;
+    return `Map ${instrumentName(change, op.old_instrument_id ?? op.instrument_id)} to ISIN ${op.new_isin} (from ${op.ex_date || "?"})`;
   }
   return kind || "Change";
 }
@@ -336,7 +346,14 @@ function operationSummary(op: Record<string, unknown>): string {
 export function changeTitle(change: ChangeInfo): string {
   const ops = change.operations || [];
   if (ops.length === 0) return "Change proposal";
-  const first = operationSummary(ops[0]);
+  if (
+    ops.length === 1 &&
+    (String(ops[0].action_kind || "") === "$choice" ||
+      String(ops[0].action_kind || "") === "owner_choice")
+  ) {
+    return `Split or bonus? — ${instrumentName(change, ops[0].instrument_id)}`;
+  }
+  const first = operationSummary(ops[0], change);
   if (ops.length === 1) return first;
   return `${first} + ${ops.length - 1} more`;
 }

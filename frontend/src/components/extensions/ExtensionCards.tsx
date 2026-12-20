@@ -32,9 +32,11 @@ export const ExtensionCards: React.FC<ExtensionCardsProps> = ({
   const [busyId, setBusyId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
-    if (attachId === undefined || attachId === null || attachId === "") return;
+    const missingId = attachId === undefined || attachId === null || attachId === "";
+    if (missingId && attachType !== "account") return;
     try {
-      const qs = new URLSearchParams({ attach_type: attachType, attach_id: String(attachId) });
+      const qs = new URLSearchParams({ attach_type: attachType });
+      if (!missingId) qs.set("attach_id", String(attachId));
       const rows = await apiJson<ExtensionCardDto[]>(`/api/extension-cards?${qs.toString()}`);
       setCards(rows);
       setError(null);
@@ -107,7 +109,7 @@ export const ExtensionCards: React.FC<ExtensionCardsProps> = ({
                 title="Dismiss"
                 disabled={busyId === card.id}
                 onClick={() => void dismiss(card.id)}
-                className="p-1 rounded-[2px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)] disabled:opacity-50"
+                className="p-2 -m-1 rounded-[2px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)] disabled:opacity-50"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>

@@ -267,7 +267,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 type="button"
                 title={
                   badge && badge.count > 0
-                    ? `${item.label} — ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
+                    ? `${item.label} — ${badge.count} item${badge.count === 1 ? " needs" : "s need"} attention`
                     : item.label
                 }
                 onClick={() => onSelectTab(item.id)}

@@ -43,6 +43,8 @@ export const InboxHistoryTab: React.FC<{
   const [changes, setChanges] = useState<ReviewItemDto[]>([]);
   const [changeBusy, setChangeBusy] = useState<number | null>(null);
   const [changeError, setChangeError] = useState<string | null>(null);
+  const [confirmUndoId, setConfirmUndoId] = useState<number | null>(null);
+  const [changeNotice, setChangeNotice] = useState<string | null>(null);
 
   const loadChanges = useCallback(async () => {
     try {
@@ -65,6 +67,8 @@ export const InboxHistoryTab: React.FC<{
     setChangeError(null);
     try {
       await apiJson(`/api/inbox/review/${id}/undo`, { method: "POST" });
+      setConfirmUndoId(null);
+      setChangeNotice("Change undone as one unit.");
       await loadChanges();
       await onChanged?.();
     } catch (err) {
@@ -283,6 +287,11 @@ export const InboxHistoryTab: React.FC<{
               {changeError}
             </div>
           )}
+          {changeNotice && (
+            <div role="status" className="text-[12px] text-[var(--cv-ink-muted)]">
+              {changeNotice}
+            </div>
+          )}
           <div className="overflow-x-auto border border-[var(--cv-rule)] rounded-[2px]" tabIndex={0}>
             <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
               <thead>
@@ -311,19 +320,36 @@ export const InboxHistoryTab: React.FC<{
                     </td>
                     <td>
                       {c.status === "applied" ? (
-                        <button
-                          type="button"
-                          disabled={changeBusy === c.id}
-                          onClick={() => void undoChange(c.id)}
-                          className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--cv-accent)] hover:underline disabled:opacity-50"
-                        >
-                          <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{changeBusy === c.id ? "Undoing…" : "Undo"}</span>
-                        </button>
+                        confirmUndoId === c.id ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={changeBusy === c.id}
+                              onClick={() => void undoChange(c.id)}
+                              className="px-2 py-0.5 rounded-[2px] bg-[var(--cv-loss)] text-white text-[11.5px] font-semibold"
+                            >
+                              {changeBusy === c.id ? "Undoing…" : "Confirm undo"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmUndoId(null)}
+                              className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[11.5px]"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmUndoId(c.id)}
+                            className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--cv-accent)] hover:underline disabled:opacity-50"
+                          >
+                            <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Undo</span>
+                          </button>
+                        )
                       ) : (
-                        <span className="text-[var(--cv-ink-muted)]">
-                          {c.status === "rejected" ? "Rejected" : "—"}
-                        </span>
+                        <span className="text-[var(--cv-ink-muted)]">—</span>
                       )}
                     </td>
                   </tr>

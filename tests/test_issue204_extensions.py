@@ -353,10 +353,18 @@ def test_file_submission_survives_restart_and_withdraw_supersede_expiry(world: W
     )
     assert r.status_code == 201 and r.json()["status"] == "needs_review"
     assert r.json()["review_id"] == receipt["review_id"]
-    # Withdraw works only while waiting.
+    second_receipt = r.json()
+    # Withdrawing one producer leaves the shared item waiting while another submission stands.
     r = client.delete(f"/api/ext/receipts/{receipt['id']}", headers=headers)
     assert r.status_code == 200 and r.json()["status"] == "withdrawn"
-    # Withdrawal withdrew the shared item; automated re-delivery does not reopen it.
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"]
+        if i["id"] == receipt["review_id"]
+    )
+    assert item["status"] == "needs_review"
+    r = client.delete(f"/api/ext/receipts/{second_receipt['id']}", headers=headers)
+    assert r.status_code == 200 and r.json()["status"] == "withdrawn"
+    # Once no active submission remains, the shared item is withdrawn and re-delivery stays closed.
     r = client.post(
         "/api/ext/files",
         files={"file": ("universal-again.csv", csv_bytes, "text/csv")},
@@ -1012,3 +1020,137 @@ def test_change_account_link_isin_map_and_review_links(world: World) -> None:
     r = client.post(f"/api/inbox/review/{item_id}/undo", headers=ORIGIN)
     assert r.status_code == 200
     assert world.conn.execute("SELECT count(*) FROM account_links WHERE account_id = ?", (broker,)).fetchone()[0] == 0
+
+
+def test_full_backup_restore_pauses_extension_tokens_until_resumed(world: World, tmp_path: Path) -> None:
+    from chavanni.core.config import Config
+    from chavanni.core.db.connect import connect_rw
+    from chavanni.core.db.full_backup import create_full_backup_bytes, restore_full_backup
+    from chavanni.core.extensions.tokens import resolve_token
+
+    client = _client(world)
+    reg = _register(client, manifest=None, name="Restore Me", scopes=["read:*"])
+    backup_path = tmp_path / "backup.chavanni-backup"
+    backup_path.write_bytes(create_full_backup_bytes(world.cfg, world.conn, "long-enough-passphrase"))
+    target = Config.load(data_dir=tmp_path / "restored_data", config_dir=tmp_path / "restored_cfg")
+    target.ensure_dirs()
+    restore_full_backup(target, backup_path, "long-enough-passphrase")
+    conn = connect_rw(target.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT extension_id, paused_at FROM extension_tokens WHERE extension_id = ?",
+            (reg["extension"]["id"],),
+        ).fetchall()
+        assert rows and all(r["paused_at"] is not None for r in rows)
+        assert resolve_token(conn, reg["token"]) is None
+    finally:
+        conn.close()
+
+
+def test_invalid_report_is_a_failed_receipt_and_limits_apply_to_statements_and_task_cannot_poll(world: World) -> None:
+    client = _client(world)
+    reg = _register(client, manifest=None, name="Reporter", scopes=["publish:reports", "submit:statements"])
+    headers = _ext_headers(reg)
+    bad = client.post(
+        "/api/ext/reports",
+        json={"retry_key": "bad-report", "kind": "card", "attach_type": "page"},
+        headers=headers,
+    )
+    assert bad.status_code == 201 and bad.json()["status"] == "failed"
+    assert "title" in (bad.json()["error"] or "").lower()
+    applied = world.conn.execute(
+        "SELECT count(*) FROM ext_receipts WHERE extension_id = ? AND kind = 'report' "
+        "AND status = 'applied' AND retry_key = 'bad-report'",
+        (reg["extension"]["id"],),
+    ).fetchone()[0]
+    assert applied == 0
+    good = client.post(
+        "/api/ext/reports",
+        json={
+            "retry_key": "good-report",
+            "kind": "card",
+            "title": "Looks fine",
+            "attach_type": "page",
+        },
+        headers=headers,
+    )
+    assert good.status_code == 201 and good.json()["status"] == "applied"
+
+    tiny_manifest = """
+id = "tiny-statements"
+version = "0.1.0"
+contract = "chavanni/1"
+[scopes]
+submit = ["statements"]
+[limits]
+max_file_bytes = 10
+"""
+    r = client.post(
+        "/api/settings/extensions",
+        json={"name": "Tiny statements", "manifest_toml": tiny_manifest},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    tiny = r.json()
+    r = client.post(
+        "/api/ext/statements",
+        json={"retry_key": "too-big", "statement": _standard_statement()},
+        headers=_ext_headers(tiny),
+    )
+    assert r.status_code == 201 and r.json()["status"] == "failed"
+    assert "limit" in (r.json()["error"] or "").lower()
+
+
+
+def test_task_token_cannot_claim_another_action(world: World) -> None:
+    client = _client(world)
+    reg = _register(client)
+    headers = _ext_headers(reg)
+    first = client.get("/api/ext/actions/next?wait=0", headers=headers).json()["invocation"]
+    assert first is None
+    # Make the extension online by polling; queue one action and claim it.
+    ext_id = reg["extension"]["id"]
+    assert client.post(f"/api/settings/extensions/{ext_id}/actions/sync_later", json={}, headers=ORIGIN).status_code == 200
+    claim = client.get("/api/ext/actions/next?wait=0", headers=headers).json()["invocation"]
+    assert claim is not None
+    task_headers = dict(headers, Authorization=f"Bearer {claim['task_token']}")
+    refused = client.get("/api/ext/actions/next?wait=0", headers=task_headers)
+    assert refused.status_code == 403
+
+
+def test_recovery_item_revives_on_resend(world: World) -> None:
+    from chavanni.core.extensions.staging import delete_staged
+
+    client = _client(world)
+    reg = _register(client, manifest=None, name="Resend", scopes=["submit:statements"])
+    headers = _ext_headers(reg)
+    r = client.post(
+        "/api/ext/statements",
+        json={"retry_key": "resend-1", "statement": _standard_statement()},
+        headers=headers,
+    )
+    assert r.status_code == 201
+    receipt = r.json()
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"] if i["receipt_id"] == receipt["id"]
+    )
+    sha = next(
+        str(row["sha256"])
+        for row in world.conn.execute("SELECT sha256 FROM ext_staged_files")
+    )
+    delete_staged(world.cfg, sha)
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == item["id"]
+    )
+    assert item["status"] == "recovery"
+    r = client.post(
+        "/api/ext/statements",
+        json={"retry_key": "resend-2", "statement": _standard_statement()},
+        headers=headers,
+    )
+    assert r.status_code == 201 and r.json()["status"] in ("staged", "needs_review")
+    assert r.json()["review_id"] == item["id"]
+    item = next(
+        i for i in client.get("/api/inbox/review").json()["items"] if i["id"] == item["id"]
+    )
+    assert item["status"] in ("needs_review", "needs_info")

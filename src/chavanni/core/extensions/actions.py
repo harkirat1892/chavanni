@@ -214,6 +214,11 @@ def _invocation_for_task(
 ) -> sqlite3.Row:
     if not identity.task_invocation_id or identity.task_invocation_id != invocation_id:
         raise ActionError("This task token does not belong to that action invocation.")
+    ext = conn.execute(
+        "SELECT revoked_at, paused_at FROM extensions WHERE id = ?", (identity.extension_id,)
+    ).fetchone()
+    if ext is None or ext["revoked_at"] is not None or ext["paused_at"] is not None:
+        raise ActionError("This extension is revoked or paused.")
     row = conn.execute(
         "SELECT * FROM ext_action_invocations WHERE id = ? AND extension_id = ?",
         (invocation_id, identity.extension_id),
@@ -233,7 +238,6 @@ def update_progress(
     invocation_id: str,
     body: dict[str, Any],
 ) -> dict[str, Any]:
-    _invocation_for_task(conn, identity, invocation_id)
     progress = {}
     for key in ("message", "percent", "stage"):
         if key in body and body[key] is not None:
@@ -248,10 +252,14 @@ def update_progress(
         progress["message"] = str(progress["message"])[:500]
     now = _now()
     with write_tx(conn):
-        conn.execute(
-            "UPDATE ext_action_invocations SET progress = ?, updated_at = ? WHERE id = ?",
+        _invocation_for_task(conn, identity, invocation_id)
+        cur = conn.execute(
+            "UPDATE ext_action_invocations SET progress = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'claimed'",
             (json.dumps(progress, sort_keys=True), now, invocation_id),
         )
+        if cur.rowcount == 0:
+            raise ActionError("This action is no longer claimed.")
     row = conn.execute("SELECT * FROM ext_action_invocations WHERE id = ?", (invocation_id,)).fetchone()
     return _dict(row)
 
@@ -262,7 +270,6 @@ def complete_action(
     invocation_id: str,
     body: dict[str, Any],
 ) -> dict[str, Any]:
-    row = _invocation_for_task(conn, identity, invocation_id)
     ok = body.get("status", "done")
     if ok not in ("done", "failed"):
         raise ActionError("status must be 'done' or 'failed'.")
@@ -275,21 +282,25 @@ def complete_action(
         raise ActionError("receipt_ids must be a list of receipt ids.")
     now = _now()
     with write_tx(conn):
-        conn.execute(
+        row = _invocation_for_task(conn, identity, invocation_id)
+        cur = conn.execute(
             "UPDATE ext_action_invocations SET status = ?, summary = ?, error = ?, "
-            "receipt_ids = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+            "receipt_ids = ?, updated_at = ?, completed_at = ? "
+            "WHERE id = ? AND status = 'claimed'",
             (ok, summary, error, json.dumps(receipt_ids), now, now, invocation_id),
         )
+        if cur.rowcount == 0:
+            raise ActionError("This action is no longer claimed.")
         conn.execute(
             "UPDATE ext_task_tokens SET revoked_at = ? WHERE invocation_id = ? AND revoked_at IS NULL",
             (now, invocation_id),
         )
-    emit_event(
-        conn,
-        f"action.{ok}",
-        extension_id=identity.extension_id,
-        payload={"invocation_id": invocation_id, "action_id": row["action_id"]},
-    )
+        emit_event(
+            conn,
+            f"action.{ok}",
+            extension_id=identity.extension_id,
+            payload={"invocation_id": invocation_id, "action_id": row["action_id"]},
+        )
     updated = conn.execute(
         "SELECT * FROM ext_action_invocations WHERE id = ?", (invocation_id,)
     ).fetchone()

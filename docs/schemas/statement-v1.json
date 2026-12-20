@@ -315,6 +315,14 @@
         "additionalProperties": false
       }
     },
+    "warnings": {
+      "type": "array",
+      "description": "Optional notes from the producer to show in the preview.",
+      "items": {
+        "type": "string",
+        "maxLength": 300
+      }
+    },
     "snapshots": {
       "type": "array",
       "maxItems": 200000,

@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import secrets
 import sqlite3
+import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
 from chavanni.core.config import Config
-from chavanni.core.db.connect import write_tx
+from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.extensions import changes as ext_changes
 from chavanni.core.extensions import reports as ext_reports
 from chavanni.core.extensions.manifest import DEFAULT_LIMITS
@@ -21,6 +23,8 @@ from chavanni.core.extensions.scopes import scope_granted
 from chavanni.core.extensions.staging import (
     StagedFile,
     StagingError,
+    cleanup_staged_row,
+    delete_staged,
     read_staged_bytes,
     record_staged_file,
     sha256_hex,
@@ -51,6 +55,18 @@ from chavanni.core.log_redaction import redact_text
 PENDING_RECEIPT_STATUSES = ("received", "staged", "needs_review")
 PENDING_REVIEW_STATUSES = ("needs_review", "needs_info", "failed", "recovery")
 _TERMINAL_RECEIPT_STATUSES = ("applied", "rejected", "failed", "expired", "withdrawn", "undone")
+_SUBMIT_LOCK = threading.RLock()
+
+
+def _serialized(fn):
+    """Serialize submission check+insert inside this single-process web server."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _SUBMIT_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 class RetryKeyConflict(ValueError):
@@ -193,15 +209,18 @@ def expire_overdue(conn: sqlite3.Connection) -> int:
             if cur.rowcount == 0:
                 continue
             count += 1
-            if row["review_id"] is not None:
+            cs = _change_set_for_receipt(conn, str(row["id"]))
+            close_item = row["review_id"] is not None and _may_close_review_item(
+                conn, int(row["review_id"]), exclude_receipt_id=str(row["id"])
+            )
+            if close_item:
                 conn.execute(
                     "UPDATE review_items SET status = 'expired', updated_at = ?, decided_at = ?, "
                     "summary = json_set(COALESCE(NULLIF(summary, ''), '{}'), '$.expired', 1) "
                     "WHERE id = ? AND status IN ('needs_review', 'needs_info', 'failed', 'recovery')",
                     (now, now, int(row["review_id"])),
                 )
-            cs = _change_set_for_receipt(conn, str(row["id"]))
-            if cs is not None:
+            if cs is not None and close_item:
                 conn.execute(
                     "UPDATE change_sets SET status = 'expired', updated_at = ? WHERE id = ? "
                     "AND status = 'needs_review'",
@@ -243,7 +262,7 @@ def _limit_error(conn: sqlite3.Connection, identity: ExtensionIdentity) -> str |
         )
     pending = conn.execute(
         "SELECT count(*) FROM review_items WHERE origin = 'extension' AND extension_id = ? "
-        "AND status IN ('needs_review', 'needs_info', 'failed', 'recovery')",
+        "AND status IN ('needs_review', 'needs_info', 'recovery')",
         (identity.extension_id,),
     ).fetchone()[0]
     if int(pending) >= int(limits["max_pending"]):
@@ -373,14 +392,17 @@ def _withdraw_receipt_in_tx(
         "superseded_by = COALESCE(?, superseded_by) WHERE id = ?",
         (detail, now, superseded_by, row["id"]),
     )
-    if row["review_id"] is not None:
+    close_item = row["review_id"] is not None and _may_close_review_item(
+        conn, int(row["review_id"]), exclude_receipt_id=str(row["id"])
+    )
+    if close_item:
         conn.execute(
             "UPDATE review_items SET status = 'withdrawn', updated_at = ?, decided_at = ? "
             "WHERE id = ? AND status IN ('needs_review', 'needs_info', 'failed', 'recovery')",
             (now, now, int(row["review_id"])),
         )
     cs = _change_set_for_receipt(conn, str(row["id"]))
-    if cs is not None:
+    if cs is not None and close_item:
         conn.execute(
             "UPDATE change_sets SET status = 'withdrawn', updated_at = ? WHERE id = ? "
             "AND status = 'needs_review'",
@@ -450,7 +472,7 @@ def _file_dedup(
 def _pending_item_by_sha(conn: sqlite3.Connection, sha: str) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM review_items WHERE sha256 = ? AND kind = 'statement' "
-        "AND status IN ('needs_review', 'needs_info') ORDER BY id LIMIT 1",
+        "AND status IN ('needs_review', 'needs_info', 'recovery') ORDER BY id LIMIT 1",
         (sha,),
     ).fetchone()
 
@@ -496,6 +518,7 @@ def _insert_receipt(
     )
 
 
+@_serialized
 def submit_file(
     conn: sqlite3.Connection,
     config: Config,
@@ -655,6 +678,7 @@ def submit_file(
     pending = _pending_item_by_sha(conn, sha)
     rid = _new_receipt_id()
     if pending is not None:
+        revived = pending["status"] == "recovery"
         with write_tx(conn):
             if old_to_supersede is not None:
                 _withdraw_receipt_in_tx(conn, old_to_supersede, detail="Superseded by a new submission.")
@@ -672,7 +696,22 @@ def submit_file(
                 supersedes=supersedes,
                 metadata={"deduplicated": True},
             )
-        return receipt_dto(_receipt(conn, rid)), None, True
+            if revived:
+                conn.execute(
+                    "UPDATE review_items SET status = 'needs_review', summary = ?, "
+                    "staged_path = ?, updated_at = ? WHERE id = ?",
+                    (
+                        json.dumps({"parse_status": "pending"}),
+                        staged.rel_path,
+                        _now(),
+                        int(pending["id"]),
+                    ),
+                )
+        return (
+            receipt_dto(_receipt(conn, rid)),
+            int(pending["id"]) if revived else None,
+            True,
+        )
     now = _now()
     with write_tx(conn):
         if old_to_supersede is not None:
@@ -719,6 +758,7 @@ def submit_file(
     return receipt_dto(_receipt(conn, rid)), review_id, True
 
 
+@_serialized
 def submit_statement(
     conn: sqlite3.Connection,
     config: Config,
@@ -749,6 +789,50 @@ def submit_statement(
                 retry_key=key,
                 content_sha=sha,
                 error=limit_reason,
+                filename="statement.json",
+                expires_at=expiry,
+                supersedes=supersedes,
+            ),
+            None,
+            True,
+        )
+    ext = get_extension(conn, identity.extension_id) or {}
+    limits = {**DEFAULT_LIMITS, **(ext.get("limits") or {})}
+    if len(canonical) > int(limits["max_file_bytes"]):
+        reason = (
+            f"The statement is {len(canonical)} bytes, above this extension's "
+            f"{limits['max_file_bytes']} byte file limit."
+        )
+        return (
+            _create_failed_receipt(
+                conn,
+                extension_id=identity.extension_id,
+                kind="statement",
+                retry_key=key,
+                content_sha=sha,
+                error=reason,
+                filename="statement.json",
+                expires_at=expiry,
+                supersedes=supersedes,
+            ),
+            None,
+            True,
+        )
+    ext = get_extension(conn, identity.extension_id) or {}
+    limits = {**DEFAULT_LIMITS, **(ext.get("limits") or {})}
+    if len(canonical) > int(limits["max_file_bytes"]):
+        reason = (
+            f"The statement is {len(canonical)} bytes, above this extension's "
+            f"{limits['max_file_bytes']} byte file limit."
+        )
+        return (
+            _create_failed_receipt(
+                conn,
+                extension_id=identity.extension_id,
+                kind="statement",
+                retry_key=key,
+                content_sha=sha,
+                error=reason,
                 filename="statement.json",
                 expires_at=expiry,
                 supersedes=supersedes,
@@ -819,7 +903,22 @@ def submit_statement(
                 supersedes=supersedes,
                 metadata={"deduplicated": True},
             )
-        return receipt_dto(_receipt(conn, rid)), None, True
+            if pending["status"] == "recovery":
+                conn.execute(
+                    "UPDATE review_items SET status = 'needs_review', summary = ?, "
+                    "staged_path = ?, updated_at = ? WHERE id = ?",
+                    (
+                        json.dumps({"parse_status": "pending"}),
+                        staged.rel_path,
+                        _now(),
+                        int(pending["id"]),
+                    ),
+                )
+        return (
+            receipt_dto(_receipt(conn, rid)),
+            int(pending["id"]) if pending["status"] == "recovery" else None,
+            True,
+        )
     now = _now()
     rid = _new_receipt_id()
     with write_tx(conn):
@@ -877,6 +976,50 @@ def _update_receipts_for_review(
         "WHERE review_id = ? AND status IN ('received', 'staged', 'needs_review')",
         (status, detail, error, now, review_id),
     )
+
+
+def _other_pending_receipts(
+    conn: sqlite3.Connection, review_id: int, *, exclude_receipt_id: str | None = None
+) -> int:
+    row = conn.execute(
+        "SELECT count(*) FROM ext_receipts WHERE review_id = ? "
+        "AND status IN ('received', 'staged', 'needs_review') "
+        "AND id != COALESCE(?, '')",
+        (review_id, exclude_receipt_id),
+    ).fetchone()
+    return int(row[0])
+
+
+def _may_close_review_item(
+    conn: sqlite3.Connection, review_id: int, *, exclude_receipt_id: str | None = None
+) -> bool:
+    """A review item shared by producers closes only when its own decision or no receipt remains."""
+    item = conn.execute(
+        "SELECT origin FROM review_items WHERE id = ?", (review_id,)
+    ).fetchone()
+    if item is None:
+        return False
+    if item["origin"] == "manual":
+        return False
+    return _other_pending_receipts(conn, review_id, exclude_receipt_id=exclude_receipt_id) == 0
+
+
+def _delete_staged(conn: sqlite3.Connection, config: Config, sha: str | None) -> None:
+    if not sha:
+        return
+    delete_staged(config, sha)
+    cleanup_staged_row(conn, sha)
+
+
+def cleanup_terminal_staged(conn: sqlite3.Connection, config: Config) -> None:
+    """Remove staged bytes that no waiting review item needs any more."""
+    rows = conn.execute(
+        "SELECT s.sha256 FROM ext_staged_files s WHERE NOT EXISTS ("
+        "SELECT 1 FROM review_items r WHERE r.sha256 = s.sha256 "
+        "AND r.status IN ('needs_review', 'needs_info', 'failed', 'recovery'))"
+    ).fetchall()
+    for row in rows:
+        _delete_staged(conn, config, str(row["sha256"]))
 
 
 def _preview_review_keys(conn: sqlite3.Connection, prev: ImportPreview) -> dict[str, list[int]]:
@@ -953,8 +1096,42 @@ def _statement_preview_summary(prev: ImportPreview, conn: sqlite3.Connection | N
     return out
 
 
+def _item_waiting(conn: sqlite3.Connection, review_id: int) -> bool:
+    row = conn.execute("SELECT status FROM review_items WHERE id = ?", (review_id,)).fetchone()
+    return row is not None and str(row["status"]) in (
+        "needs_review",
+        "needs_info",
+        "failed",
+        "recovery",
+    )
+
+
+def fail_review_parse(conn: sqlite3.Connection, review_id: int, message: str) -> None:
+    """Record an unexpected background parse failure visibly instead of leaving it pending."""
+    try:
+        item = _review_row(conn, review_id)
+    except NotFound:
+        return
+    if item["status"] in ("applied", "rejected", "withdrawn", "expired", "undone"):
+        return
+    error = redact_text(message)[:500]
+    summary = loads(item["summary"], {})
+    if not isinstance(summary, dict):
+        summary = {}
+    summary.update({"parse_status": "failed", "error": error})
+    with write_tx(conn):
+        if not _item_waiting(conn, review_id):
+            return
+        conn.execute(
+            "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(summary), _now(), review_id),
+        )
+        _update_receipts_for_review(conn, review_id, "failed", "Could not read this statement.", error)
+
+
 def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int) -> dict[str, Any]:
     """Parse a staged statement in the background, store the summary and auto-apply if clean."""
+    expire_overdue(conn)
     item = _review_row(conn, review_id)
     if item["kind"] != "statement":
         return review_item_dto(conn, config, item)
@@ -973,11 +1150,12 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
         now = _now()
         summary.update({"parse_status": "recovery", "error": str(exc)})
         with write_tx(conn):
-            conn.execute(
-                "UPDATE review_items SET status = 'recovery', summary = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(summary), now, review_id),
-            )
-            _update_receipts_for_review(conn, review_id, "needs_review", "Staged file missing; needs recovery.")
+            if _item_waiting(conn, review_id):
+                conn.execute(
+                    "UPDATE review_items SET status = 'recovery', summary = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(summary), now, review_id),
+                )
+                _update_receipts_for_review(conn, review_id, "needs_review", "Staged file missing; needs recovery.")
         return review_item_dto(conn, config, _review_row(conn, review_id))
     filename = str(item["filename"] or "upload.dat")
     try:
@@ -996,36 +1174,41 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
             "source_kind": None,
         }
         with write_tx(conn):
-            conn.execute(
-                "UPDATE review_items SET status = 'needs_review', summary = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(summary), now, review_id),
-            )
-            _update_receipts_for_review(
-                conn, review_id, "needs_review", "Needs the statement password to read."
-            )
+            if _item_waiting(conn, review_id):
+                conn.execute(
+                    "UPDATE review_items SET status = 'needs_review', summary = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(summary), now, review_id),
+                )
+                _update_receipts_for_review(
+                    conn, review_id, "needs_review", "Needs the statement password to read."
+                )
         return review_item_dto(conn, config, _review_row(conn, review_id))
     except (IngestionError, ValueError) as exc:
         message = redact_text(str(exc))
         now = _now()
         summary = {"parse_status": "failed", "error": message}
         with write_tx(conn):
+            if not _item_waiting(conn, review_id):
+                return review_item_dto(conn, config, _review_row(conn, review_id))
             conn.execute(
                 "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? WHERE id = ?",
                 (json.dumps(summary), now, review_id),
             )
             _update_receipts_for_review(conn, review_id, "failed", "Could not read this statement.", message)
-        emit_event(
-            conn,
-            "file.failed",
-            extension_id=item["extension_id"],
-            payload={"receipt_id": item["receipt_id"], "review_id": review_id},
-        )
+            emit_event(
+                conn,
+                "file.failed",
+                extension_id=item["extension_id"],
+                payload={"receipt_id": item["receipt_id"], "review_id": review_id},
+            )
         return review_item_dto(conn, config, _review_row(conn, review_id))
 
     summary = _statement_preview_summary(prev, conn)
     summary["source_kind"] = prev.source_kind
     now = _now()
     with write_tx(conn):
+        if not _item_waiting(conn, review_id):
+            return review_item_dto(conn, config, _review_row(conn, review_id))
         conn.execute(
             "UPDATE review_items SET summary = ?, source_kind = ?, status = ?, updated_at = ? "
             "WHERE id = ?",
@@ -1045,6 +1228,7 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
         )
     # Auto-apply clean files only for opt-in extensions and only files read by core parsers.
     ext = get_extension(conn, str(item["extension_id"])) if item["extension_id"] else None
+    applied_result = None
     if (
         ext is not None
         and ext.get("revoked_at") is None
@@ -1053,29 +1237,37 @@ def process_review_item(conn: sqlite3.Connection, config: Config, review_id: int
         and prev.source_kind != STANDARD_SOURCE_KIND
         and not prev.already_imported
     ):
-        try:
-            result = commit_import(conn, config, prev, raw)
-        except Exception as exc:  # noqa: BLE001 - record the failure visibly for the owner
-            message = redact_text(str(exc))
-            summary.update({"parse_status": "failed", "auto_apply_failed": True, "error": message})
-            with write_tx(conn):
-                conn.execute(
-                    "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? WHERE id = ?",
-                    (json.dumps(summary), _now(), review_id),
-                )
-                _update_receipts_for_review(
-                    conn, review_id, "failed", "Could not commit automatically.", message
-                )
-            emit_event(
-                conn,
-                "file.failed",
-                extension_id=item["extension_id"],
-                payload={"receipt_id": item["receipt_id"], "review_id": review_id},
-            )
-            return review_item_dto(conn, config, _review_row(conn, review_id))
-        _mark_statement_applied(conn, review_id, result)
+        with write_tx(conn):
+            current_ext = get_extension(conn, str(item["extension_id"])) if item["extension_id"] else None
+            if (
+                _item_waiting(conn, review_id)
+                and current_ext is not None
+                and current_ext.get("revoked_at") is None
+                and current_ext.get("trust_level") == "auto_clean"
+            ):
+                try:
+                    applied_result = commit_import(conn, config, prev, raw)
+                except Exception as exc:  # noqa: BLE001 - record the failure visibly for the owner
+                    message = redact_text(str(exc))
+                    summary.update({"parse_status": "failed", "auto_apply_failed": True, "error": message})
+                    conn.execute(
+                        "UPDATE review_items SET status = 'failed', summary = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(summary), _now(), review_id),
+                    )
+                    _update_receipts_for_review(
+                        conn, review_id, "failed", "Could not commit automatically.", message
+                    )
+                    emit_event(
+                        conn,
+                        "file.failed",
+                        extension_id=item["extension_id"],
+                        payload={"receipt_id": item["receipt_id"], "review_id": review_id},
+                    )
+                else:
+                    _mark_statement_applied_in_tx(conn, review_id, applied_result)
+    if applied_result is not None:
+        _delete_staged(conn, config, item["sha256"])
     return review_item_dto(conn, config, _review_row(conn, review_id))
-
 
 def _statement_detail_text(summary: Mapping[str, Any]) -> str:
     if summary.get("parse_status") == "needs_password":
@@ -1091,12 +1283,8 @@ def _statement_detail_text(summary: Mapping[str, Any]) -> str:
     return "Waiting in Inbox → To review (" + ", ".join(parts) + ")."
 
 
-def _mark_statement_applied(
-    conn: sqlite3.Connection,
-    review_id: int,
-    result: Any,
-    *,
-    manual_commit: bool = False,
+def _mark_statement_applied_in_tx(
+    conn: sqlite3.Connection, review_id: int, result: Any
 ) -> None:
     now = _now()
     item = _review_row(conn, review_id)
@@ -1112,23 +1300,17 @@ def _mark_statement_applied(
             "already_imported": result.already_imported,
         }
     )
-    with write_tx(conn):
-        conn.execute(
-            "UPDATE review_items SET status = 'applied', summary = ?, updated_at = ?, "
-            "decided_at = ? WHERE id = ?",
-            (json.dumps(summary), now, now, review_id),
-        )
-        _update_receipts_for_review(
-            conn,
-            review_id,
-            "applied",
-            f"Import committed (#{result.import_file_id}, {result.inserted_events} new event(s)).",
-        )
-    if item["sha256"]:
-        with write_tx(conn):
-            conn.execute("DELETE FROM ext_staged_files WHERE sha256 = ?", (item["sha256"],))
-        delete_staged_from_config = None
-        _ = delete_staged_from_config
+    conn.execute(
+        "UPDATE review_items SET status = 'applied', summary = ?, updated_at = ?, "
+        "decided_at = ? WHERE id = ?",
+        (json.dumps(summary), now, now, review_id),
+    )
+    _update_receipts_for_review(
+        conn,
+        review_id,
+        "applied",
+        f"Import committed (#{result.import_file_id}, {result.inserted_events} new event(s)).",
+    )
     emit_event(
         conn,
         "import.committed",
@@ -1138,11 +1320,13 @@ def _mark_statement_applied(
 
 
 def mark_manual_commit(
-    conn: sqlite3.Connection, review_id: int, result: Any
+    conn: sqlite3.Connection, config: Config, review_id: int, result: Any
 ) -> None:
     """Called by the manual commit route once an import tied to a review item succeeds."""
-    _mark_statement_applied(conn, review_id, result, manual_commit=True)
-
+    with write_tx(conn):
+        _mark_statement_applied_in_tx(conn, review_id, result)
+        item = _review_row(conn, review_id)
+    _delete_staged(conn, config, item["sha256"])
 
 def link_manual_preview(
     conn: sqlite3.Connection,
@@ -1171,7 +1355,7 @@ def link_manual_preview(
         with write_tx(conn):
             conn.execute(
                 "UPDATE review_items SET summary = ?, source_kind = COALESCE(?, source_kind), "
-                "staged_path = ?, filename = ?, updated_at = ? WHERE id = ?",
+                "staged_path = ?, filename = ?, status = 'needs_review', updated_at = ? WHERE id = ?",
                 (
                     json.dumps(summary),
                     summary.get("source_kind"),
@@ -1211,6 +1395,7 @@ def link_manual_preview(
 # ---------------------------------------------------------------------------------------------
 
 
+@_serialized
 def submit_change(
     conn: sqlite3.Connection,
     config: Config,
@@ -1240,15 +1425,8 @@ def submit_change(
     expiry = clean_expiry(expires_at)
     try:
         choice_spec = ext_changes.normalize_owner_choice(body.get("owner_choice"))
-        owner_value = body.get("owner_choice_value")
-        if owner_value is not None:
-            owner_value = str(owner_value).strip().upper()
-            if choice_spec is not None:
-                allowed = {o["value"] for o in choice_spec["options"]}
-                if owner_value not in allowed:
-                    raise ext_changes.ChangeError(
-                        "owner_choice_value must be one of the declared options."
-                    )
+        # Only the owner chooses via the review form; a producer cannot pre-answer it.
+        owner_value = None
         ops = ext_changes.normalize_operations(conn, canonical_ops)
         if choice_spec is None and any(op.get("action_kind") == "$CHOICE" for op in ops):
             raise ext_changes.ChangeError(
@@ -1333,6 +1511,7 @@ def submit_change(
     if producer not in evidence["producers"]:
         evidence["producers"].append(producer)
     signature = ext_changes.operations_signature(ops)
+    choice_signature = json.dumps(choice_spec, sort_keys=True)
     pending_row = None
     for cand in conn.execute(
         "SELECT cs.* FROM change_sets cs JOIN review_items ri ON ri.receipt_id = cs.receipt_id "
@@ -1340,26 +1519,64 @@ def submit_change(
         "ORDER BY cs.id"
     ):
         other_ops = loads(cand["operations"], [])
-        if ext_changes.operations_signature(other_ops) == signature:
-            pending_row = cand
-            break
+        if ext_changes.operations_signature(other_ops) != signature:
+            continue
+        if json.dumps(loads(cand["owner_choice"], None), sort_keys=True) != choice_signature:
+            continue
+        pending_row = cand
+        break
     rid = _new_receipt_id()
     now = _now()
     if pending_row is not None:
         merged = loads(pending_row["evidence"], {})
         if not isinstance(merged, dict):
             merged = {}
-        merged_quotes = list(merged.get("quotes") or [])
-        for q in evidence.get("quotes", []):
-            if q not in merged_quotes:
-                merged_quotes.append(q)
-        merged.update(evidence)
+        documents = list(merged.get("documents") or [])
+        existing_docs = {
+            (str(d.get("name") or ""), str(d.get("text") or ""))
+            for d in documents
+            if isinstance(d, dict)
+        }
+        for doc in evidence.get("documents", []):
+            if isinstance(doc, dict) and (
+                str(doc.get("name") or ""), str(doc.get("text") or "")
+            ) not in existing_docs:
+                documents.append(doc)
+                existing_docs.add((str(doc.get("name") or ""), str(doc.get("text") or "")))
+        merged_quotes: list[dict[str, Any]] = []
+        seen_quotes: set[tuple[str, str | None]] = set()
+        for q in [*list(merged.get("quotes") or []), *evidence.get("quotes", [])]:
+            if not isinstance(q, dict):
+                continue
+            key_q = (str(q.get("text") or ""), q.get("document"))
+            if key_q in seen_quotes:
+                continue
+            seen_quotes.add(key_q)
+            doc_name = q.get("document")
+            candidates = [
+                str(d.get("text") or "")
+                for d in documents
+                if isinstance(d, dict) and (not doc_name or d.get("name") == doc_name)
+            ]
+            merged_quotes.append(
+                {
+                    "text": key_q[0],
+                    "document": doc_name,
+                    "verified": any(key_q[0] in text for text in candidates),
+                }
+            )
+        if not merged.get("source_url") and evidence.get("source_url"):
+            merged["source_url"] = evidence["source_url"]
+        if not merged.get("source_name") and evidence.get("source_name"):
+            merged["source_name"] = evidence["source_name"]
+        merged["documents"] = documents
         merged["quotes"] = merged_quotes
         producers = list(merged.get("producers") or [])
         for p in evidence.get("producers", []):
             if p not in producers:
                 producers.append(p)
         merged["producers"] = producers
+        merged["verified_against"] = "producer-supplied document"
         review_id = _change_set_review_id(conn, pending_row)
         with write_tx(conn):
             if old_to_supersede is not None:
@@ -1382,7 +1599,6 @@ def submit_change(
                 supersedes=supersedes,
                 metadata={"change_set_id": int(pending_row["id"]), "merged": True},
             )
-        _clear_evidence_verification(conn, pending_row, config)
         return receipt_dto(_receipt(conn, rid)), True
 
     # New proposal: validate with a simulation (rolled back) when no owner choice is pending.
@@ -1488,12 +1704,6 @@ class ChangeErrorLike(Exception):
     pass
 
 
-def _clear_evidence_verification(
-    conn: sqlite3.Connection, change_set_row: sqlite3.Row, config: Config
-) -> None:
-    _ = conn, change_set_row, config
-
-
 def _change_preview_dto(conn: sqlite3.Connection, change_set: sqlite3.Row) -> dict[str, Any]:
     preview = loads(change_set["preview"], {})
     evidence = loads(change_set["evidence"], {})
@@ -1583,7 +1793,11 @@ def review_item_dto(
         summary = {}
     # A restored commit receipt takes precedence over pending review state: if the receipt says
     # the item was already decided, the item follows it rather than offering it again.
-    if item["receipt_id"] and item["status"] in ("needs_review", "needs_info", "recovery"):
+    if (
+        item["receipt_id"]
+        and item["status"] in ("needs_review", "needs_info", "recovery")
+        and _other_pending_receipts(conn, int(item["id"])) == 0
+    ):
         receipt = conn.execute(
             "SELECT status FROM ext_receipts WHERE id = ?", (item["receipt_id"],)
         ).fetchone()
@@ -1653,6 +1867,7 @@ def list_review_items(
     limit: int = 200,
 ) -> list[dict[str, Any]]:
     expire_overdue(conn)
+    cleanup_terminal_staged(conn, config)
     where = []
     params: list[object] = []
     if not include_history:
@@ -1933,6 +2148,8 @@ def reject_items(
                     extension_id=item["extension_id"],
                     payload={"review_id": rid, "reason": clean_reason or ""},
                 )
+        if item["sha256"]:
+            _delete_staged(conn, config, str(item["sha256"]))
     return count
 
 
@@ -1990,8 +2207,7 @@ def approve_statements_bulk(
                 f"Item #{rid} still needs answers before it can be approved: "
                 + "; ".join(blockers[:3] or ["conflicts/questions need a decision"])
             )
-        result = commit_import(conn, config, prev, raw)
-        mark_manual_commit(conn, rid, result)
+        result = commit_import(conn, config, prev, raw, review_id=rid)
         results.append({"review_id": rid, "import_file_id": result.import_file_id})
     return {"approved": results}
 
@@ -2013,6 +2229,7 @@ def withdraw_receipt(
     return receipt_dto(_receipt(conn, receipt_id))
 
 
+@_serialized
 def publish_report(
     conn: sqlite3.Connection,
     config: Config,
@@ -2035,6 +2252,39 @@ def publish_report(
     existing = _existing_retry(conn, identity.extension_id, key, content_sha)
     if existing is not None:
         return existing, False
+    link_receipt = body.get("link_receipt_id")
+    if link_receipt is not None and conn.execute(
+        "SELECT 1 FROM ext_receipts WHERE id = ? AND extension_id = ?",
+        (str(link_receipt), identity.extension_id),
+    ).fetchone() is None:
+        return (
+            _create_failed_receipt(
+                conn,
+                extension_id=identity.extension_id,
+                kind="report",
+                retry_key=key,
+                content_sha=content_sha,
+                error="link_receipt_id is not one of this extension's receipts.",
+                create_review=False,
+                expires_at=expiry,
+            ),
+            True,
+        )
+    limit = _limit_error(conn, identity)
+    if limit:
+        return (
+            _create_failed_receipt(
+                conn,
+                extension_id=identity.extension_id,
+                kind="report",
+                retry_key=key,
+                content_sha=content_sha,
+                error=limit,
+                create_review=False,
+                expires_at=expiry,
+            ),
+            True,
+        )
     rid = _new_receipt_id()
     now = _now()
     try:
@@ -2048,9 +2298,9 @@ def publish_report(
                 """,
                 (rid, identity.extension_id, key, content_sha, "Published.", now, now, expiry),
             )
-        report = ext_reports.create_report(
-            conn, extension_id=identity.extension_id, receipt_id=rid, body=body
-        )
+            report = ext_reports.create_report(
+                conn, extension_id=identity.extension_id, receipt_id=rid, body=body
+            )
     except (ext_reports.ReportError, ValueError) as exc:
         return (
             _create_failed_receipt(
@@ -2208,6 +2458,28 @@ def register_report_receipt(
     _ = conn, extension_id, receipt_id
 
 
+def resume_pending_parses(config: Config) -> int:
+    """Process staged extension statements left unparsed by a crash/restart."""
+    count = 0
+    conn = connect_rw(config.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT r.id FROM review_items r JOIN ext_receipts e ON e.id = r.receipt_id "
+            "WHERE r.kind = 'statement' AND r.origin = 'extension' "
+            "AND r.status IN ('needs_review', 'needs_info', 'recovery') "
+            "AND e.status = 'staged' ORDER BY r.id"
+        ).fetchall()
+        for row in rows:
+            try:
+                process_review_item(conn, config, int(row["id"]))
+            except Exception as exc:  # noqa: BLE001 - keep going and show the failure
+                fail_review_parse(conn, int(row["id"]), str(exc))
+            count += 1
+    finally:
+        conn.close()
+    return count
+
+
 __all__ = [
     "ChangeErrorLike",
     "NotFound",
@@ -2237,6 +2509,7 @@ __all__ = [
     "submit_statement",
     "undo_applied_change",
     "withdraw_receipt",
+    "resume_pending_parses",
 ]
 
 

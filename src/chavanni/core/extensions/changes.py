@@ -336,7 +336,17 @@ def _apply_operations(
                 target_kind=op.get("target_kind"),
                 instrument_id=op.get("instrument_id"),
             )
-            applied["account_links"].append({"account_id": account_id, "prior": prior})
+            after = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT account_id, target_kind, instrument_id, holds_in_account_id, created_at "
+                    "FROM account_links WHERE account_id = ? ORDER BY id",
+                    (account_id,),
+                )
+            ]
+            applied["account_links"].append(
+                {"account_id": account_id, "prior": prior, "after": after}
+            )
     return applied
 
 
@@ -505,8 +515,6 @@ def verify_evidence(evidence: object, *, staged_text: str | None = None) -> dict
         docs.append({"name": "staged source document", "text": staged_text})
     if evidence.get("document_text") and not docs:
         docs.append({"name": "source document", "text": str(evidence["document_text"])})
-    by_name = {d["name"]: d["text"] for d in docs}
-    combined = "\n".join(d["text"] for d in docs)
     raw_quotes = evidence.get("quotes") or []
     if not isinstance(raw_quotes, list):
         raise ChangeError("evidence.quotes must be a list.")
@@ -521,19 +529,28 @@ def verify_evidence(evidence: object, *, staged_text: str | None = None) -> dict
             raise ChangeError(f"evidence.quotes[{i}] must be text or an object.")
         if not qtext:
             continue
-        haystack = by_name.get(str(doc_name), combined) if doc_name else combined
+        if doc_name:
+            # A named document must exist and contain the quote; never fall back to other text.
+            candidates = [d["text"] for d in docs if d["name"] == str(doc_name)]
+        else:
+            candidates = [d["text"] for d in docs]
+        verified = any(qtext in text for text in candidates)
         quotes.append(
             {
                 "text": qtext,
                 "document": str(doc_name) if doc_name else None,
-                "verified": bool(haystack and qtext in haystack),
+                "verified": verified,
             }
         )
     return {
         "source_url": evidence.get("source_url") or evidence.get("url"),
         "source_name": evidence.get("source_name") or evidence.get("producer"),
-        "documents": [{"name": d["name"], "chars": len(d["text"])} for d in docs],
+        "documents": [
+            {"name": d["name"], "chars": len(d["text"]), "text": d["text"][:200_000]}
+            for d in docs
+        ],
         "quotes": quotes,
+        "verified_against": "producer-supplied document",
     }
 
 
@@ -607,15 +624,42 @@ def undo_change_set_in_transaction(conn: sqlite3.Connection, change_set_id: int)
         raise ChangeError(f"Only an applied change can be undone (this one is {row['status']}).")
     applied = loads(row["applied_ids"], {})
     now = _now()
+    # Refuse instead of silently discarding edits/deletions made after this change was applied.
     for item in reversed(applied.get("corporate_actions", []) or []):
         action_id = int(item["id"])
         live = conn.execute(
             "SELECT retired_at FROM corporate_actions WHERE id = ?", (action_id,)
         ).fetchone()
-        if live is not None and live["retired_at"] is None:
-            corp_actions.delete_action(conn, action_id)
+        if live is None or live["retired_at"] is not None:
+            raise ChangeError(
+                "A corporate action from this change was edited or deleted after it was applied. "
+                "Undo is refused so later changes are not lost."
+            )
+        replaced = conn.execute(
+            "SELECT 1 FROM corporate_actions WHERE replaces_id = ? LIMIT 1", (action_id,)
+        ).fetchone()
+        if replaced is not None:
+            raise ChangeError(
+                "A corporate action from this change was edited later. Undo is refused so the "
+                "edit is not lost."
+            )
+        corp_actions.delete_action(conn, action_id)
     for item in reversed(applied.get("account_links", []) or []):
         account_id = int(item["account_id"])
+        current = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT account_id, target_kind, instrument_id, holds_in_account_id, created_at "
+                "FROM account_links WHERE account_id = ? ORDER BY id",
+                (account_id,),
+            )
+        ]
+        expected = item.get("after")
+        if expected is not None and current != expected:
+            raise ChangeError(
+                "Account links changed after this change was applied. Undo is refused so later "
+                "edits are not lost."
+            )
         conn.execute("DELETE FROM account_links WHERE account_id = ?", (account_id,))
         for prior in item.get("prior", []) or []:
             conn.execute(

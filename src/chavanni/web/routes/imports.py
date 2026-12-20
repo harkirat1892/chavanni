@@ -731,6 +731,22 @@ def api_import_commit(
     depository_answers = {
         internal_by_public[k]: v for k, v in body.depository_answers.items()
     }
+
+    review_id = review_id_for_preview(body.preview_token)
+    if review_id is not None:
+        item_row = conn.execute(
+            "SELECT status FROM review_items WHERE id = ?", (review_id,)
+        ).fetchone()
+        if item_row is None or str(item_row["status"]) in (
+            "rejected",
+            "withdrawn",
+            "expired",
+            "undone",
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="This review item was already decided. Refresh or upload the file again.",
+            )
     try:
         if context is not None:
             res = commit_reread_import(
@@ -757,6 +773,7 @@ def api_import_commit(
                 conflict_resolutions=body.conflict_resolutions,
                 depository_answers=depository_answers,
                 account_overrides=account_overrides,
+                review_id=review_id,
             )
     except CommitBlockedError as exc:
         raise HTTPException(
@@ -788,14 +805,7 @@ def api_import_commit(
     schedule_price_refresh_if_needed(cfg, conn)
     with _PREVIEW_LOCK:
         _PREVIEW_CACHE.pop(body.preview_token, None)
-        review_id = _PREVIEW_REVIEW.pop(body.preview_token, None)
-    if review_id is not None:
-        from chavanni.core.extensions import review as ext_review
-
-        try:
-            ext_review.mark_manual_commit(conn, review_id, res)
-        except Exception:  # noqa: BLE001 - the import is committed; keep its receipt best-effort
-            pass
+        _PREVIEW_REVIEW.pop(body.preview_token, None)
     return ImportCommitResponse(
         import_file_id=res.import_file_id,
         file_sha256=res.file_sha256,

@@ -71,6 +71,12 @@ class Manifest:
 def _validate_settings_entry(key: str, value: object) -> dict[str, Any]:
     if not key or not re.match(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$", key):
         raise ManifestError(f"Setting '{key}' needs a simple name (letters, digits, _ or -).")
+    lowered = key.lower()
+    if any(word in lowered for word in ("secret", "password", "token", "api_key", "apikey", "credential")):
+        raise ManifestError(
+            f"Setting '{key}' looks like a secret. Keep passwords, tokens and other secrets in "
+            "the extension's own configuration, never in Chavanni settings."
+        )
     if isinstance(value, str):
         value = {"type": "string"}
     if not isinstance(value, dict):

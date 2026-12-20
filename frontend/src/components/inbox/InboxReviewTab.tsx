@@ -18,10 +18,12 @@ import {
   changeStatusLabel,
   changeTitle,
   formatDecimalText,
+  operationSummary,
   reviewStatusLabel,
   statementSummaryText,
   type ReviewItemDto,
 } from "../../lib/extensions";
+import { Money } from "../money/Money";
 import { formatIstDate } from "../../lib/istDate";
 import { maskPanText } from "../../lib/pan";
 import { InboxErrorBanner } from "./InboxErrorBanner";
@@ -48,7 +50,10 @@ function canBulkApprove(item: ReviewItemDto): boolean {
   if (item.status !== "needs_review") return false;
   if (item.kind === "change_set") {
     const ch = item.change;
-    return !!ch && !ch.requires_choice && !ch.stale;
+    if (!ch || ch.requires_choice || ch.stale) return false;
+    if ((ch.preview?.warnings ?? []).length > 0) return false;
+    const quotes = ch.evidence?.quotes ?? [];
+    return quotes.every((q) => q.verified);
   }
   const summary = item.summary || {};
   return summary.clean === true && summary.parse_status === "ready";
@@ -99,7 +104,7 @@ function EvidenceBlock({ item }: { item: ReviewItemDto }) {
                 ) : (
                   <AlertTriangle className="w-3 h-3" aria-hidden="true" />
                 )}
-                {q.verified ? "Verified" : "Not found"}
+                {q.verified ? "Verified" : "Unverified — not in source"}
               </span>
               <span className="text-[var(--cv-ink)] break-words">
                 “{q.text}”{q.document ? <span className="text-[var(--cv-ink-muted)]"> — {q.document}</span> : null}
@@ -108,11 +113,16 @@ function EvidenceBlock({ item }: { item: ReviewItemDto }) {
           ))}
         </ul>
       )}
+      {quotes.length > 0 && (
+        <p className="text-[11px] text-[var(--cv-ink-muted)]">
+          Quotes are checked word-for-word against the supplied source document.
+        </p>
+      )}
     </div>
   );
 }
 
-function ChangePreviewBlock({ item }: { item: ReviewItemDto }) {
+function ChangePreviewBlock({ item, privacy }: { item: ReviewItemDto; privacy: boolean }) {
   const ch = item.change;
   if (!ch) return null;
   const accounts = ch.preview?.accounts ?? [];
@@ -120,6 +130,10 @@ function ChangePreviewBlock({ item }: { item: ReviewItemDto }) {
   return (
     <div className="space-y-2">
       {accounts.length > 0 ? (
+        <>
+        <p className="text-[11px] text-[var(--cv-ink-muted)] sm:hidden">
+          Swipe the table sideways to see cost before and after →
+        </p>
         <div className="overflow-x-auto border border-[var(--cv-rule)] rounded-[2px]" tabIndex={0}>
           <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
             <thead>
@@ -139,17 +153,22 @@ function ChangePreviewBlock({ item }: { item: ReviewItemDto }) {
                   <td className="break-words">{maskPanText(a.instrument_name)}</td>
                   <td className="num font-mono-code">{formatDecimalText(a.units_before)}</td>
                   <td className="num font-mono-code font-semibold">{formatDecimalText(a.units_after)}</td>
-                  <td className="num font-mono-code">{formatDecimalText(a.cost_before)}</td>
-                  <td className="num font-mono-code">{formatDecimalText(a.cost_after)}</td>
+                  <td className="num">
+                    <Money value={a.cost_before} privacy={privacy} decimals={2} />
+                  </td>
+                  <td className="num">
+                    <Money value={a.cost_after} privacy={privacy} decimals={2} />
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        </>
       ) : (
         <div className="text-[12px] text-[var(--cv-ink-muted)]">
           {ch.requires_choice
-            ? "Choose the option below to preview how this changes each holding."
+            ? "Choose an option above to preview how this changes each holding."
             : "This change does not alter holding units or cost."}
         </div>
       )}
@@ -381,8 +400,8 @@ export const InboxReviewTab: React.FC<{
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-[12.5px] text-[var(--cv-ink-muted)]">
-              {pending.length} item{pending.length === 1 ? "" : "s"} waiting. Approving or rejecting
-              here changes your records only after you decide.
+              {pending.length} item{pending.length === 1 ? "" : "s"} waiting. Nothing changes until
+              you approve.
             </div>
             {approvable.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
@@ -500,6 +519,15 @@ export const InboxReviewTab: React.FC<{
                   {isChange && change ? (
                     <div className="space-y-2.5">
                       <EvidenceBlock item={item} />
+                      {change.operations.length > 1 && (
+                        <ul className="list-disc pl-5 text-[12px] text-[var(--cv-ink)] space-y-0.5">
+                          {change.operations.map((op, idx) => (
+                            <li key={idx} className="break-words">
+                              {operationSummary(op, change)}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                       {item.status === "needs_review" && change.owner_choice && (
                         <div className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-1.5 text-[12.5px]">
                           <label className="block font-semibold" htmlFor={`choice-${item.id}`}>
@@ -548,9 +576,36 @@ export const InboxReviewTab: React.FC<{
                             <RefreshCw className="w-3 h-3" aria-hidden="true" />
                             Refresh preview
                           </button>
+                          {confirmReject === item.id ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy !== null}
+                                onClick={() => void rejectItem(item.id)}
+                                className="px-2.5 py-1 rounded-[2px] bg-[var(--cv-loss)] text-white text-[12px] font-semibold"
+                              >
+                                Confirm reject
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmReject(null)}
+                                className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] text-[12px]"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmReject(item.id)}
+                              className="px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-semibold"
+                            >
+                              Reject without refreshing
+                            </button>
+                          )}
                         </div>
                       )}
-                      <ChangePreviewBlock item={item} />
+                      <ChangePreviewBlock item={item} privacy={privacy} />
                       {item.status === "needs_review" && !change.requires_choice && !change.stale && (
                         <div className="flex flex-wrap items-center gap-2">
                           <button

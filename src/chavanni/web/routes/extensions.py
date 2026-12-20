@@ -23,6 +23,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 
 from chavanni.core.config import Config
+from chavanni.core.data_mode import DATA_MODE_HEADER, DataModeConflict
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.extensions import actions as ext_actions
 from chavanni.core.extensions import reports as ext_reports
@@ -80,12 +81,33 @@ _MCP_READ_TOOL_SCOPES = {
 
 @contextlib.contextmanager
 def _real_db(request: Request):
+    """The real installation database (extension tokens and extension API calls)."""
     cfg = get_real_config(request)
     conn = connect_rw(cfg.db_path)
     try:
         yield conn, cfg
     finally:
         conn.close()
+
+
+@contextlib.contextmanager
+def _active_db(request: Request):
+    """The data set the owner's screen is showing (real or sample), like the other ledger routes."""
+    controller = request.app.state.data_mode
+    is_write = request.method.upper() not in ("GET", "HEAD", "OPTIONS")
+    try:
+        ctx = controller.pin(request.headers.get(DATA_MODE_HEADER), is_write=is_write)
+    except DataModeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    request.state.data_context = ctx
+    conn = connect_rw(ctx.config.db_path)
+    try:
+        yield conn, ctx.config
+    finally:
+        conn.close()
+        controller.unpin(ctx)
+        if getattr(request.state, "data_context", None) is ctx:
+            request.state.data_context = None
 
 
 def _bearer(request: Request) -> str:
@@ -144,8 +166,11 @@ def _schedule_parse(background: BackgroundTasks, cfg: Config, review_id: int | N
         conn = connect_rw(cfg.db_path)
         try:
             ext_review.process_review_item(conn, cfg, review_id)
-        except Exception:  # noqa: BLE001 - a background parse failure stays visible on the item
-            pass
+        except Exception as exc:  # noqa: BLE001 - record the failure on the item instead of hiding it
+            try:
+                ext_review.fail_review_parse(conn, review_id, str(exc))
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             conn.close()
 
@@ -342,27 +367,6 @@ def ext_get_settings(request: Request) -> dict[str, Any]:
         }
 
 
-@router.patch("/api/ext/settings", tags=["extensions"])
-def ext_patch_settings(request: Request, body: JsonBody = None) -> dict[str, Any]:
-    body = body or {}
-    with _real_db(request) as (conn, _cfg):
-        identity = _ext_identity(request, conn)
-        values = body.get("values", body)
-        if not isinstance(values, dict):
-            raise HTTPException(status_code=400, detail="values must be an object.")
-        try:
-            ext = ext_tokens.update_extension(
-                conn, identity.extension_id, settings_values=values
-            )
-        except (ValueError, ManifestError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {
-            "extension_id": identity.extension_id,
-            "values": ext.get("settings_values") or {},
-            "schema": ext.get("settings_schema") or {},
-        }
-
-
 @router.get("/api/ext/schema/statement", tags=["extensions"])
 def ext_statement_schema(request: Request) -> dict[str, Any]:
     with _real_db(request) as (conn, _cfg):
@@ -376,12 +380,15 @@ async def ext_actions_next(
 ) -> dict[str, Any]:
     cfg = get_real_config(request)
     deadline = asyncio.get_running_loop().time() + float(wait)
-    identity: ExtensionIdentity | None = None
     while True:
         conn = connect_rw(cfg.db_path)
         try:
-            if identity is None:
-                identity = _ext_identity(request, conn)
+            identity = _ext_identity(request, conn)
+            if identity.is_task:
+                raise HTTPException(
+                    status_code=403,
+                    detail="A task-scoped token cannot long-poll for new actions.",
+                )
             claimed = ext_actions.claim_next_action(conn, identity)
         finally:
             conn.close()
@@ -668,12 +675,6 @@ async def ext_read_post(tool: str, request: Request) -> Any:
 # ---------------------------------------------------------------------------------------------
 
 
-def _session_ctx(request: Request) -> tuple[sqlite3.Connection, Config, Any]:
-    cfg = get_real_config(request)
-    conn = connect_rw(cfg.db_path)
-    return conn, cfg, None
-
-
 @router.get("/api/inbox/review", tags=["extensions"])
 def inbox_review_list(
     request: Request,
@@ -681,7 +682,7 @@ def inbox_review_list(
     origin: str | None = Query(default=None),
     kind: str | None = Query(default=None),
 ) -> dict[str, Any]:
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         items = ext_review.list_review_items(
             conn, cfg, include_history=include_history, origin=origin
@@ -696,7 +697,7 @@ def inbox_review_list(
 
 @router.get("/api/inbox/summary", tags=["extensions"])
 def inbox_summary(request: Request) -> dict[str, Any]:
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         ext_review.expire_overdue(conn)
         return {
@@ -726,7 +727,7 @@ async def inbox_review_statement_preview(
                 data = parsed
         except (UnicodeDecodeError, ValueError):
             data = {}
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         password = data.get("password") or None
         pan_confirmations: dict[str, str] | None = None
@@ -770,7 +771,7 @@ def inbox_review_refresh(
     review_id: int, request: Request, body: JsonBody = None
 ) -> dict[str, Any]:
     body = body or {}
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         try:
             ext_review.refresh_change_preview(
@@ -794,7 +795,7 @@ def inbox_review_approve(
     review_id: int, request: Request, body: JsonBody = None
 ) -> dict[str, Any]:
     body = body or {}
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         item = _review_item_row(conn, review_id)
         if item["kind"] == "change_set":
@@ -837,7 +838,7 @@ def inbox_review_choice(
     review_id: int, request: Request, body: JsonBody = None
 ) -> dict[str, Any]:
     body = body or {}
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         try:
             ext_review.refresh_change_preview(
@@ -853,7 +854,7 @@ def inbox_review_reject(
     review_id: int, request: Request, body: JsonBody = None
 ) -> dict[str, Any]:
     body = body or {}
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         try:
             ext_review.reject_items(conn, cfg, [review_id], body.get("reason"))
@@ -864,7 +865,7 @@ def inbox_review_reject(
 
 @router.post("/api/inbox/review/{review_id}/undo", tags=["extensions"])
 def inbox_review_undo(review_id: int, request: Request) -> dict[str, Any]:
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         try:
             return ext_review.undo_applied_change(conn, cfg, review_id)
@@ -877,7 +878,7 @@ def inbox_review_bulk_reject(
     request: Request, body: JsonBody = None
 ) -> dict[str, Any]:
     body = body or {}
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         ids = body.get("ids") or []
         if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
@@ -894,7 +895,7 @@ def inbox_review_bulk_approve(
     request: Request, body: JsonBody = None
 ) -> dict[str, Any]:
     body = body or {}
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         ids = body.get("ids") or []
         if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
@@ -924,8 +925,7 @@ def inbox_review_bulk_approve(
                             "Still needs answers: "
                             + "; ".join(blockers[:3] or ["conflicts or questions"])
                         )
-                    result = commit_import(conn, cfg, prev, raw)
-                    ext_review.mark_manual_commit(conn, rid, result)
+                    result = commit_import(conn, cfg, prev, raw, review_id=rid)
                     approved.append(
                         {"id": rid, "kind": "statement", "import_file_id": result.import_file_id}
                     )
@@ -940,7 +940,7 @@ def extension_cards(
     attach_type: str | None = Query(default=None),
     attach_id: str | None = Query(default=None),
 ) -> list[dict[str, Any]]:
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         cards = ext_reports.list_reports(conn, attach_type=attach_type, attach_id=attach_id)
         names = {
@@ -951,15 +951,17 @@ def extension_cards(
             card["review_id"] = None
             if card.get("link_receipt_id"):
                 r = conn.execute(
-                    "SELECT review_id FROM ext_receipts WHERE id = ?", (card["link_receipt_id"],)
+                    "SELECT i.id FROM ext_receipts e JOIN review_items i ON i.id = e.review_id "
+                    "WHERE e.id = ? AND i.status IN ('needs_review', 'needs_info', 'failed', 'recovery')",
+                    (card["link_receipt_id"],),
                 ).fetchone()
-                card["review_id"] = int(r["review_id"]) if r is not None and r["review_id"] else None
+                card["review_id"] = int(r["id"]) if r is not None else None
         return cards
 
 
 @router.post("/api/extension-cards/{card_id}/dismiss", tags=["extensions"])
 def extension_card_dismiss(card_id: int, request: Request) -> dict[str, Any]:
-    with _real_db(request) as (conn, cfg):
+    with _active_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         if not ext_reports.dismiss_report(conn, card_id):
             raise HTTPException(status_code=404, detail="Card not found.")

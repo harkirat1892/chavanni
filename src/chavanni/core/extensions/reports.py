@@ -10,7 +10,7 @@ from typing import Any
 from chavanni.core.db.connect import write_tx
 from chavanni.core.extensions.tokens import emit_event
 
-ATTACH_TYPES = ("holding", "account", "page", "reconcile")
+ATTACH_TYPES = ("holding", "account", "page")
 REPORT_KINDS = ("card", "table", "note")
 
 

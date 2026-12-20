@@ -324,6 +324,7 @@ function InvocationList({ ext }: { ext: ExtensionDto }) {
 
 function ExtensionRow({
   ext,
+  pans,
   onUpdate,
   onUpdateManifest,
   onResume,
@@ -332,6 +333,7 @@ function ExtensionRow({
   onInvokeAction,
 }: {
   ext: ExtensionDto;
+  pans: PanDto[];
   onUpdate: (id: string, patch: Record<string, unknown>) => Promise<void>;
   onUpdateManifest: (id: string, manifestToml: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
@@ -475,9 +477,12 @@ function ExtensionRow({
         </div>
       )}
 
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] font-semibold text-[var(--cv-ink-muted)]">
+          Granted scopes:
+        </span>
         {ext.scopes.length === 0 && (
-          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">No scopes granted.</span>
+          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">none</span>
         )}
         {ext.scopes.map((s) => (
           <span
@@ -531,7 +536,7 @@ function ExtensionRow({
 
       {!ext.revoked_at && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <div className="space-y-2.5">
+          <div className="space-y-2.5 order-2 lg:order-1">
             <div className="space-y-1.5">
               <label className="block text-[12px] font-semibold" htmlFor={`trust-${ext.id}`}>
                 Trust level
@@ -618,9 +623,12 @@ function ExtensionRow({
                       <span className="min-w-0 break-all">
                         <span className="font-mono-code">{t.token_prefix}…</span> ·{" "}
                         {t.allowed_pan_ids
-                          ? t.allowed_pan_ids.length === 1
-                            ? "1 PAN"
-                            : `${t.allowed_pan_ids.length} PANs`
+                          ? `Only ${t.allowed_pan_ids
+                              .map((pid) => {
+                                const found = pans.find((p) => p.pan_id === pid);
+                                return found ? maskPanText(found.label) : "a PAN";
+                              })
+                              .join(", ")}`
                           : "All PANs"}{" "}
                         ·{" "}
                         {t.revoked_at
@@ -649,7 +657,7 @@ function ExtensionRow({
             </div>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-2.5 order-1 lg:order-2">
             {ext.actions.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[12px] font-semibold">Actions</div>
@@ -793,18 +801,22 @@ function AddExtensionForm({
   const [err, setErr] = useState<string | null>(null);
   const [created, setCreated] = useState<ExtensionCreatedResponse | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const autoNameRef = useRef("");
 
   const loadManifest = async (text: string) => {
     setManifestText(text);
     setPreview(null);
     setPreviewError(null);
+    setCreated(null);
     if (!text.trim()) return;
     setPreviewBusy(true);
     try {
       const p = await onPreviewManifest(text);
       setPreview(p);
       setScopes(p.scopes);
-      if (!name) setName(p.id.replace(/[-_]/g, " "));
+      const nextAuto = p.id.replace(/[-_]/g, " ");
+      setName((prev) => (!prev || prev === autoNameRef.current ? nextAuto : prev));
+      autoNameRef.current = nextAuto;
     } catch (e) {
       setPreviewError(e instanceof Error ? e.message : "Could not read the manifest.");
     } finally {
@@ -834,7 +846,10 @@ function AddExtensionForm({
           <button
             key={id}
             type="button"
-            onClick={() => setMode(id)}
+            onClick={() => {
+              setMode(id);
+              setCreated(null);
+            }}
             className={`px-2.5 py-1 rounded-[2px] ${
               mode === id
                 ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
@@ -858,6 +873,7 @@ function AddExtensionForm({
               const f = e.target.files?.[0] || null;
               e.target.value = "";
               setFile(f);
+              setCreated(null);
               if (f) void f.text().then(loadManifest);
             }}
           />
@@ -879,11 +895,19 @@ function AddExtensionForm({
               setManifestText(text);
               setPreview(null);
               setPreviewError(null);
+              setCreated(null);
             }}
             onBlur={() => {
               if (manifestText.trim() && !preview && !previewBusy) void loadManifest(manifestText);
             }}
-            placeholder='id = "mail-fetcher"\nversion = "0.1.0"\ncontract = "chavanni/1"\n\n[scopes]\nsubmit = ["files"]'
+            placeholder={[
+              'id = "mail-fetcher"',
+              'version = "0.1.0"',
+              'contract = "chavanni/1"',
+              "",
+              "[scopes]",
+              'submit = ["files"]',
+            ].join("\n")}
             className={`${inputCls} w-full font-mono-code text-[11.5px]`}
           />
           {previewBusy && (
@@ -1062,6 +1086,16 @@ function AddExtensionForm({
               }
               const res = await onCreate(body);
               setCreated(res);
+              setFile(null);
+              setManifestText("");
+              setPreview(null);
+              setPreviewError(null);
+              setScopes([]);
+              setScriptScopes([]);
+              setName("");
+              setLabel("");
+              setPanIds([]);
+              autoNameRef.current = "";
               await onCreated();
             } catch (e) {
               setErr(e instanceof Error ? e.message : "Could not add the extension.");
@@ -1215,6 +1249,7 @@ export const SettingsConnectionsTab: React.FC<{
             <ExtensionRow
               key={ext.id}
               ext={ext}
+              pans={pans}
               onUpdate={onUpdateExtension}
               onUpdateManifest={onUpdateExtensionManifest}
               onResume={onResumeExtension}

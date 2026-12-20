@@ -306,7 +306,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <h1 className="text-[20px] font-semibold tracking-tight">Settings</h1>
           <p className="text-[13px] text-[var(--cv-ink-muted)]">
             Manage family PANs, automated sync schedules, passkeys, encrypted CAS passwords, and
-            AI MCP access.
+            connections and extensions.
           </p>
         </div>
 

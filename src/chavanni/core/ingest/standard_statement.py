@@ -21,7 +21,9 @@ from chavanni.core.ingest.models import (
     ParsedInstrument,
     ParsedSnapshot,
     ParsedStatement,
+    compute_dedup_key,
 )
+from chavanni.core.log_redaction import redact_text
 
 STATEMENT_FORMAT = "chavanni-statement"
 STATEMENT_VERSION = 1
@@ -181,6 +183,11 @@ def statement_json_schema() -> dict[str, Any]:
                     },
                     "additionalProperties": False,
                 },
+            },
+            "warnings": {
+                "type": "array",
+                "description": "Optional notes from the producer to show in the preview.",
+                "items": {"type": "string", "maxLength": 300},
             },
             "snapshots": {
                 "type": "array",
@@ -390,6 +397,8 @@ def parse_standard_statement(data: object) -> ParsedStatement:
         )
 
     events: list[ParsedEvent] = []
+    seen_event_identities: set[tuple[str, int]] = set()
+    seen_occ: dict[str, int] = {}
     for i, item in enumerate(raw_events):
         obj = _need_obj(item, f"events[{i}]")
         acc_key = _need_str(obj.get("account_key"), f"events[{i}].account_key", max_len=200)
@@ -410,26 +419,49 @@ def parse_standard_statement(data: object) -> ParsedStatement:
         detail = obj.get("detail") or {}
         if not isinstance(detail, dict):
             raise IngestionError(f"Standard statement: events[{i}].detail must be an object.")
-        occurrence = obj.get("occurrence_index", 0)
-        if isinstance(occurrence, bool) or not isinstance(occurrence, int) or occurrence < 0:
-            raise IngestionError(
-                f"Standard statement: events[{i}].occurrence_index must be a non-negative whole number."
+        trade_date = _date(obj.get("trade_date"), f"events[{i}].trade_date")
+        quantity = _decimal(obj.get("quantity"), f"events[{i}].quantity")
+        price = _decimal(obj.get("price"), f"events[{i}].price")
+        amount = _decimal(obj.get("amount"), f"events[{i}].amount")
+        dkey = _opt_str(obj.get("dedup_key"), f"events[{i}].dedup_key", max_len=80) or ""
+        if not dkey:
+            dkey = compute_dedup_key(
+                event_type=ev_type,
+                instrument_key=inst_key,
+                trade_date=trade_date,  # type: ignore[arg-type]
+                quantity=quantity,
+                amount=amount,
+                external_ref=str(detail.get("trade_id") or detail.get("order_id") or "") or None,
             )
+        if "occurrence_index" in obj:
+            occurrence = obj.get("occurrence_index")
+            if isinstance(occurrence, bool) or not isinstance(occurrence, int) or occurrence < 0:
+                raise IngestionError(
+                    f"Standard statement: events[{i}].occurrence_index must be a non-negative whole number."
+                )
+        else:
+            occurrence = seen_occ.get(dkey, 0)
+        seen_occ[dkey] = max(seen_occ.get(dkey, 0), occurrence + 1)
+        identity = (dkey, occurrence)
+        if identity in seen_event_identities:
+            raise IngestionError(
+                f"Standard statement: events[{i}] repeats the same dedup_key and occurrence_index."
+            )
+        seen_event_identities.add(identity)
         events.append(
             ParsedEvent(
                 account_key=acc_key,
                 instrument_key=inst_key,
                 event_type=ev_type,
-                trade_date=_date(obj.get("trade_date"), f"events[{i}].trade_date"),  # type: ignore[arg-type]
+                trade_date=trade_date,  # type: ignore[arg-type]
                 settle_date=_date(obj.get("settle_date"), f"events[{i}].settle_date", optional=True),
-                quantity=_decimal(obj.get("quantity"), f"events[{i}].quantity"),
-                price=_decimal(obj.get("price"), f"events[{i}].price"),
-                amount=_decimal(obj.get("amount"), f"events[{i}].amount"),
+                quantity=quantity,
+                price=price,
+                amount=amount,
                 fees=_decimal(obj.get("fees"), f"events[{i}].fees", default=Decimal("0")),
                 currency=_opt_str(obj.get("currency"), f"events[{i}].currency", max_len=8)
                 or "INR",
-                dedup_key=_opt_str(obj.get("dedup_key"), f"events[{i}].dedup_key", max_len=80)
-                or "",
+                dedup_key=dkey,
                 occurrence_index=occurrence,
                 detail=dict(detail),
                 description=_opt_str(
@@ -471,7 +503,13 @@ def parse_standard_statement(data: object) -> ParsedStatement:
             )
         )
 
-    warnings = []
+    warnings: list[str] = []
+    raw_warnings = root.get("warnings") or []
+    if not isinstance(raw_warnings, list) or not all(isinstance(w, str) for w in raw_warnings):
+        raise IngestionError("Standard statement: warnings must be a list of text.")
+    for note in raw_warnings:
+        if note.strip():
+            warnings.append(redact_text(note.strip())[:300])
     producer = root.get("producer")
     if isinstance(producer, dict):
         pid = str(producer.get("id") or "").strip()
@@ -480,6 +518,9 @@ def parse_standard_statement(data: object) -> ParsedStatement:
             warnings.append(
                 f"Standard statement produced by {pid}{(' ' + pver) if pver else ''}."
             )
+        pnote = str(producer.get("note") or "").strip()
+        if pnote:
+            warnings.append(redact_text(pnote)[:300])
     source_label = _opt_str(root.get("source_kind"), "source_kind", max_len=60)
     if source_label:
         warnings.append(f"Original source: {source_label}.")

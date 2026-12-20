@@ -724,6 +724,10 @@ test("a whole import (choose file, answer PAN and conflicts, commit) works with 
   test.setTimeout(120_000);
   await openApp(page, "/inbox");
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+  {
+    const uploadTab = page.getByRole("button", { name: /^Upload$/ });
+    if (await uploadTab.count()) await uploadTab.click();
+  }
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
   // Choose a file with the keyboard only (Enter on the upload button opens the file chooser).

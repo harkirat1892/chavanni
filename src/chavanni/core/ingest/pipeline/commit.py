@@ -461,6 +461,7 @@ def commit_import(
     depository_answers: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
     force_reparse: bool = False,
+    review_id: int | None = None,
 ) -> ImportResult:
     """Atomically commit a previewed import in one BEGIN IMMEDIATE transaction."""
     if preview.export_archive is not None:
@@ -509,6 +510,10 @@ def commit_import(
                 account_overrides=overrides,
                 force_reparse=force_reparse,
             )
+            if review_id is not None:
+                from chavanni.core.extensions.review import _mark_statement_applied_in_tx
+
+                _mark_statement_applied_in_tx(conn, review_id, outcome.result)
     except BaseException:
         if created_raw:
             from chavanni.core.extensions.staging import remove_orphan_import_bytes
@@ -516,6 +521,10 @@ def commit_import(
             remove_orphan_import_bytes(conn, config, preview.file_sha256)
         raise
 
+    if review_id is not None:
+        from chavanni.core.extensions.review import _delete_staged
+
+        _delete_staged(conn, config, preview.file_sha256)
     return outcome.result
 
 

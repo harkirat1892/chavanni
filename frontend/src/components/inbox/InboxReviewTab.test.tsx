@@ -138,7 +138,7 @@ describe("InboxReviewTab", () => {
       />
     );
     expect(screen.getByText("Verified")).toBeTruthy();
-    expect(screen.getByText("Not found")).toBeTruthy();
+    expect(screen.getByText("Unverified — not in source")).toBeTruthy();
     expect(screen.getByText("Is this a split or a bonus?")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Approve & apply/ })).toBeNull();
     fireEvent.change(screen.getByLabelText("Is this a split or a bonus?"), {

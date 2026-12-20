@@ -30,7 +30,7 @@ Trust levels: **Review everything** (default), **Auto-apply clean files** (known
 | 4 · Show | `POST /api/ext/reports`, `GET /api/extension-cards`, `POST /api/extension-cards/{id}/dismiss` | Declarative cards, tables and notes; no extension JavaScript |
 | Receipts | `GET/DELETE /api/ext/receipts/{id}` | Status: `received`, `staged`, `needs_review`, `applied`, `rejected`, `failed`, `expired`, `withdrawn`, `undone`; optional `expires_at`, `supersedes` |
 | Events | `GET /api/ext/events?after=<cursor>` | `file.*`, `import.*`, `change.*`, `settings.changed`, `reconcile.mismatch`, `action.*`, filtered by the token's scopes |
-| Settings | `GET/PATCH /api/ext/settings` | Non-secret values only; inputs come from the manifest schema |
+| Settings | `GET /api/ext/settings` | Non-secret values only; inputs come from the manifest schema |
 | Actions | `GET /api/ext/actions/next?wait=30` long poll, then `POST /api/ext/actions/{id}/progress` and `/result` with the task token | Pull-based so extensions work behind NAT and Chavanni never calls an extension URL. Offline actions follow the manifest (`disable` or `queue`); a claim has a timeout and a lost claim becomes a visible failed invocation, never re-run |
 | Schema | `GET /api/ext/schema/statement` | Standard statement JSON Schema v1, also at [docs/schemas/statement-v1.json](schemas/statement-v1.json) |
 
