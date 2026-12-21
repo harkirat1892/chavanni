@@ -371,11 +371,13 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
         _print_compatibility(data.get("plugin") or {})
         errors = data.get("restart_errors") or []
         if errors:
+            sys.stdout.flush()
             for item in errors:
                 print(
                     f"Restart failed for {item.get('id')}: {item.get('error')}",
                     file=sys.stderr,
                 )
+            sys.stderr.flush()
             raise RunnerError(
                 "Plugin updated, but one or more running instances could not restart; "
                 "check their logs and restore/roll back the plugin if needed."
@@ -392,11 +394,13 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
         _print_compatibility(data.get("plugin") or {})
         errors = data.get("restart_errors") or []
         if errors:
+            sys.stdout.flush()
             for item in errors:
                 print(
                     f"Restart failed for {item.get('id')}: {item.get('error')}",
                     file=sys.stderr,
                 )
+            sys.stderr.flush()
             raise RunnerError(
                 "Plugin rolled back, but one or more running instances could not restart; "
                 "check their logs and restart them."

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -414,3 +415,8 @@ def test_cli_prints_compatibility_warnings_before_restart_error(monkeypatch, cap
         assert "Compatibility: unverified" in captured.out
         assert "Warning: connection refused" in captured.out
         assert "Restart failed" in captured.err
+        combined = io.StringIO()
+        with contextlib.redirect_stdout(combined), contextlib.redirect_stderr(combined):
+            assert cli.main(["--home", "/tmp/ignored", "--port", "4310", *command]) == 1
+        text = combined.getvalue()
+        assert text.index("Warning: connection refused") < text.index("Restart failed")
