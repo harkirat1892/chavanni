@@ -19,6 +19,25 @@ from chavanni_runner.store import RunnerStore
 pytestmark = pytest.mark.runner_http
 
 
+class _BufferedTextStream(io.TextIOBase):
+    def __init__(self, sink: io.StringIO, *, line_buffered: bool) -> None:
+        self.sink = sink
+        self.line_buffered = line_buffered
+        self.parts: list[str] = []
+
+    def write(self, value: str) -> int:
+        if self.line_buffered:
+            self.sink.write(value)
+        else:
+            self.parts.append(value)
+        return len(value)
+
+    def flush(self) -> None:
+        for part in self.parts:
+            self.sink.write(part)
+        self.parts.clear()
+
+
 def _manifest(version: str, scopes: str = 'submit = ["files"]', requires: str = "") -> str:
     lines = ['id = "demo-ext"', f'version = "{version}"', 'contract = "chavanni/1"']
     if requires:
@@ -415,8 +434,12 @@ def test_cli_prints_compatibility_warnings_before_restart_error(monkeypatch, cap
         assert "Compatibility: unverified" in captured.out
         assert "Warning: connection refused" in captured.out
         assert "Restart failed" in captured.err
-        combined = io.StringIO()
-        with contextlib.redirect_stdout(combined), contextlib.redirect_stderr(combined):
+        sink = io.StringIO()
+        stdout = _BufferedTextStream(sink, line_buffered=False)
+        stderr = _BufferedTextStream(sink, line_buffered=True)
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             assert cli.main(["--home", "/tmp/ignored", "--port", "4310", *command]) == 1
-        text = combined.getvalue()
+        stdout.flush()
+        stderr.flush()
+        text = sink.getvalue()
         assert text.index("Warning: connection refused") < text.index("Restart failed")
