@@ -124,7 +124,12 @@ export interface ManifestUpdateDiff {
   contract: { from: string; to: string } | null;
   requires: ManifestDiffBucket;
   scopes: ManifestDiffBucket;
-  settings: ManifestDiffBucket & { type_changed: string[]; changed: string[] };
+  settings: ManifestDiffBucket & {
+    type_changed: string[];
+    changed: string[];
+    required_added: string[];
+    required_removed: string[];
+  };
   actions: ManifestDiffBucket & { changed: string[] };
   limits: { changed: string[] };
   other_changed: string[];
@@ -133,6 +138,7 @@ export interface ManifestUpdateDiff {
 export interface ManifestUpdatePreviewResponse extends ManifestPreviewResponse {
   current_version: string;
   manifest_sha256: string;
+  current_manifest_sha256: string;
   changed: boolean;
   diff: ManifestUpdateDiff;
   warnings: string[];

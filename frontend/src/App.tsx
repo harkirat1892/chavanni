@@ -1523,13 +1523,18 @@ export const App: React.FC = () => {
                   }
                 );
               }}
-              onUpdateExtensionManifest={async (id, toml) => {
+              onUpdateExtensionManifest={async (id, toml, expectedManifestSha256) => {
                 await apiJson<ExtensionDto>(
                   `/api/settings/extensions/${encodeURIComponent(id)}/manifest`,
                   {
                     method: "PUT",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ manifest_toml: toml }),
+                    body: JSON.stringify({
+                      manifest_toml: toml,
+                      ...(expectedManifestSha256
+                        ? { expected_manifest_sha256: expectedManifestSha256 }
+                        : {}),
+                    }),
                   }
                 );
                 await refreshData();

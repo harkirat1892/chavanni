@@ -1033,7 +1033,11 @@ function ManifestUpdateControl({
 }: {
   ext: ExtensionDto;
   onPreview: (id: string, toml: string) => Promise<ManifestUpdatePreviewResponse>;
-  onUpdate: (id: string, toml: string) => Promise<void>;
+  onUpdate: (
+    id: string,
+    toml: string,
+    expectedManifestSha256?: string
+  ) => Promise<void>;
 }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
@@ -1141,6 +1145,8 @@ function ManifestUpdateControl({
                       extra={[
                         ...diff.settings.type_changed.map((v) => `type changed: ${v}`),
                         ...diff.settings.changed.map((v) => `changed: ${v}`),
+                        ...diff.settings.required_added.map((v) => `required added: ${v}`),
+                        ...diff.settings.required_removed.map((v) => `required removed: ${v}`),
                       ]}
                     />
                     <ManifestDiffGroup
@@ -1180,7 +1186,7 @@ function ManifestUpdateControl({
                   onClick={() => {
                     setBusy(true);
                     setErr(null);
-                    void onUpdate(ext.id, sourceToml)
+                    void onUpdate(ext.id, sourceToml, preview.current_manifest_sha256)
                       .then(() => {
                         setPanelOpen(false);
                         setPreview(null);
@@ -1201,6 +1207,13 @@ function ManifestUpdateControl({
           )}
           {!busy && !preview && !err && (
             <p className="text-[12.5px] text-[var(--cv-ink-muted)]">Choose a manifest file to preview changes.</p>
+          )}
+          {!preview && (
+            <div className="flex justify-end">
+              <button type="button" disabled={busy} className={btnNeutral} onClick={closePanel}>
+                Close
+              </button>
+            </div>
           )}
         </div>
       </RightPanel>
@@ -1233,7 +1246,11 @@ function ExtensionRow({
     id: string,
     toml: string
   ) => Promise<ManifestUpdatePreviewResponse>;
-  onUpdateManifest: (id: string, toml: string) => Promise<void>;
+  onUpdateManifest: (
+    id: string,
+    toml: string,
+    expectedManifestSha256?: string
+  ) => Promise<void>;
   onResume: (id: string) => Promise<void>;
   onRevoke: (id: string) => Promise<void>;
   onRevokeToken: (id: string, tokenId: number) => Promise<void>;
@@ -1769,7 +1786,11 @@ function TypeGroupHeader({
     id: string,
     toml: string
   ) => Promise<ManifestUpdatePreviewResponse>;
-  onUpdateManifest: (id: string, toml: string) => Promise<void>;
+  onUpdateManifest: (
+    id: string,
+    toml: string,
+    expectedManifestSha256?: string
+  ) => Promise<void>;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -1822,7 +1843,11 @@ export const SettingsConnectionsTab: React.FC<{
     id: string,
     toml: string
   ) => Promise<ManifestUpdatePreviewResponse>;
-  onUpdateExtensionManifest: (id: string, toml: string) => Promise<void>;
+  onUpdateExtensionManifest: (
+    id: string,
+    toml: string,
+    expectedManifestSha256?: string
+  ) => Promise<void>;
   onResumeExtension: (id: string) => Promise<void>;
   onRevokeExtension: (id: string) => Promise<void>;
   onRevokeExtensionToken: (id: string, tokenId: number) => Promise<void>;

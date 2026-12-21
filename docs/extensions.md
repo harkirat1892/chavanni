@@ -83,8 +83,9 @@ Secrets belong in the extension's environment, never in settings.
 - Updating a manifest applies type-wide and keeps existing instance state, but removals are lossy: removed
   scopes revoke approvals, removed actions fail queued/claimed invocations and revoke task tokens, removed
   settings drop saved values, and changed setting types can reject the update. Connections → Update manifest
-  shows a preview/diff and warnings before applying; replaced manifests are archived for inspection via
-  `GET /api/settings/extensions/{id}/manifest-history`. Prefer expand-then-contract releases.
+  shows a preview/diff (including required-setting changes) and warnings before applying; applying verifies
+  the previewed current manifest hash and rejects stale previews with HTTP 409. Replaced manifests are archived
+  for inspection via `GET /api/settings/extensions/{id}/manifest-history`. Prefer expand-then-contract releases.
 
 ## Runner and marketplaces
 

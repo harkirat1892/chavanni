@@ -18,6 +18,7 @@ from chavanni.core.extensions.manifest import (
     DEFAULT_LIMITS,
     ManifestError,
     manifest_canonical_hash,
+    manifests_equal,
     parse_manifest,
     validate_settings_values,
 )
@@ -28,6 +29,10 @@ from chavanni.core.extensions.scopes import (
 )
 
 TRUST_LEVELS = ("review", "auto_clean", "never_auto")
+
+
+class ManifestUpdateConflict(ValueError):
+    """The manifest changed after preview; the owner must review it again."""
 TOKEN_PREFIX = "chv_"
 TASK_TOKEN_PREFIX = "cht_"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -198,7 +203,7 @@ def register_extension(
             contract_version = CONTRACT_VERSION
             if (
                 str(old_row["version"]) != version
-                or loads(old_row["manifest_json"], {}) != raw_manifest
+                or not manifests_equal(loads(old_row["manifest_json"], {}), raw_manifest)
             ):
                 raise ManifestError(
                     "This manifest revision differs from the revoked instance's manifest. "
@@ -229,7 +234,7 @@ def register_extension(
             ).fetchall()
             if any(
                 str(r["version"]) != version
-                or loads(r["manifest_json"], {}) != raw_manifest
+                or not manifests_equal(loads(r["manifest_json"], {}), raw_manifest)
                 for r in siblings
             ):
                 raise ManifestError(
@@ -254,7 +259,7 @@ def register_extension(
             ).fetchone()
             if sibling is not None and (
                 str(sibling["version"]) != version
-                or loads(sibling["manifest_json"], {}) != raw_manifest
+                or not manifests_equal(loads(sibling["manifest_json"], {}), raw_manifest)
             ):
                 raise ManifestError(
                     f"An instance of '{type_id}' already uses a different manifest revision. "
@@ -422,7 +427,11 @@ def register_extension(
 
 
 def update_manifest(
-    conn: sqlite3.Connection, extension_id: str, manifest_toml: str
+    conn: sqlite3.Connection,
+    extension_id: str,
+    manifest_toml: str,
+    *,
+    expected_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Apply a manifest update to every instance of the same type, atomically.
 
@@ -449,6 +458,15 @@ def update_manifest(
         ).fetchall()
         if not siblings:
             siblings = [target]
+        if expected_manifest_sha256 is not None:
+            current_hashes = {
+                manifest_canonical_hash(loads(row["manifest_json"], {}))
+                for row in siblings
+            }
+            if current_hashes != {expected_manifest_sha256}:
+                raise ManifestUpdateConflict(
+                    "The manifest changed since the preview. Review the update preview again."
+                )
         requested = list(manifest.scopes)
         planned: list[tuple[sqlite3.Row, list[str], dict[str, object], list[str]]] = []
         for row in siblings:

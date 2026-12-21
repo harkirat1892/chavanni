@@ -55,7 +55,11 @@ export interface SettingsPageProps {
     body: Record<string, unknown>
   ) => Promise<ExtensionCreatedResponse>;
   onUpdateExtension: (id: string, patch: Record<string, unknown>) => Promise<void>;
-  onUpdateExtensionManifest: (id: string, toml: string) => Promise<void>;
+  onUpdateExtensionManifest: (
+    id: string,
+    toml: string,
+    expectedManifestSha256?: string
+  ) => Promise<void>;
   onResumeExtension: (id: string) => Promise<void>;
   onRevokeExtension: (id: string) => Promise<void>;
   onRevokeExtensionToken: (id: string, tokenId: number) => Promise<void>;

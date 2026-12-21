@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from ca_world import World
+from chavanni.core.db.connect import write_tx
 from chavanni.core.extensions.features import SUPPORTED_EXTENSION_FEATURES
 from chavanni.core.extensions.manifest import (
     ManifestError,
     manifest_canonical_hash,
     manifest_update_diff,
+    manifests_equal,
     parse_manifest,
 )
 from chavanni.core.extensions.scopes import SUPPORTED_CONTRACTS
@@ -142,6 +145,8 @@ def test_manifest_requires_canonical_hash_and_update_diff() -> None:
         "removed": ["days"],
         "type_changed": [],
         "changed": [],
+        "required_added": [],
+        "required_removed": [],
     }
     assert diff["actions"] == {
         "added": [],
@@ -313,3 +318,126 @@ def test_manifest_preview_diff_update_and_archive(world: World) -> None:
     assert client.get(
         "/api/settings/extensions/missing-ext/manifest-history"
     ).status_code == 404
+
+
+def test_manifest_required_settings_change_is_reported() -> None:
+    base = (
+        'id = "req-ext"\nversion = "0.1.0"\ncontract = "chavanni/1"\n'
+        'settings = { type = "object", properties = { x = { type = "string" } }, required = [] }\n'
+    )
+    required = base.replace('required = []', 'required = ["x"]')
+    first = parse_manifest(base)
+    second = parse_manifest(required)
+    assert manifests_equal(first.as_dict(), second.as_dict()) is False
+    diff = manifest_update_diff(first.as_dict(), second)
+    assert diff["changed"] is True
+    assert diff["diff"]["settings"]["required_added"] == ["x"]
+    assert diff["diff"]["settings"]["required_removed"] == []
+    assert any("required" in warning.lower() for warning in diff["warnings"])
+
+
+def test_legacy_manifest_without_requires_can_reconnect_and_add_instance(world: World) -> None:
+    client = world.client()
+    no_requires = "\n".join(
+        line for line in MANIFEST_V1.splitlines() if not line.startswith("requires =")
+    )
+    reg = _register(client, manifest=no_requires)
+    ext_id = reg["extension"]["id"]
+
+    def strip_requires_from_stored_manifest() -> None:
+        row = world.conn.execute(
+            "SELECT manifest_json FROM extensions WHERE id = ?", (ext_id,)
+        ).fetchone()
+        data = json.loads(row["manifest_json"])
+        data.pop("requires", None)
+        with write_tx(world.conn):
+            world.conn.execute(
+                "UPDATE extensions SET manifest_json = ?, manifest_toml = NULL WHERE id = ?",
+                (json.dumps(data), ext_id),
+            )
+
+    strip_requires_from_stored_manifest()
+    assert manifests_equal(
+        parse_manifest(no_requires).as_dict(), json.loads(
+            world.conn.execute(
+                "SELECT manifest_json FROM extensions WHERE id = ?", (ext_id,)
+            ).fetchone()["manifest_json"]
+        )
+    )
+    # Adding an instance from the same manifest revision must not be treated as a change.
+    added = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Second instance",
+            "manifest_toml": no_requires,
+            "new_instance": True,
+            "trust_level": "review",
+        },
+        headers=ORIGIN,
+    )
+    assert added.status_code == 200, added.text
+    assert added.json()["extension"]["id"] != ext_id
+
+    # Revoke and reconnect the original primary instance with the same manifest.
+    assert client.delete(f"/api/settings/extensions/{ext_id}", headers=ORIGIN).status_code == 200
+    reconnected = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Reconnected",
+            "manifest_toml": no_requires,
+            "reconnect_id": ext_id,
+            "trust_level": "review",
+        },
+        headers=ORIGIN,
+    )
+    assert reconnected.status_code == 200, reconnected.text
+    assert reconnected.json()["extension"]["id"] == ext_id
+    assert reconnected.json()["extension"]["version"] == "0.1.0"
+
+
+def test_manifest_update_rejects_stale_preview_hash_with_conflict(world: World) -> None:
+    client = world.client()
+    reg = _register(client)
+    ext_id = reg["extension"]["id"]
+    preview = client.post(
+        f"/api/settings/extensions/{ext_id}/manifest/preview",
+        json={"manifest_toml": MANIFEST_V2},
+        headers=ORIGIN,
+    ).json()
+    assert preview["current_manifest_sha256"] == manifest_canonical_hash(
+        parse_manifest(MANIFEST_V1)
+    )
+    assert preview["manifest_sha256"] == manifest_canonical_hash(parse_manifest(MANIFEST_V2))
+    # Another update lands between preview and apply.
+    concurrent = client.put(
+        f"/api/settings/extensions/{ext_id}/manifest",
+        json={"manifest_toml": MANIFEST_V2},
+        headers=ORIGIN,
+    )
+    assert concurrent.status_code == 200
+    stale = client.put(
+        f"/api/settings/extensions/{ext_id}/manifest",
+        json={
+            "manifest_toml": MANIFEST_V2,
+            "expected_manifest_sha256": preview["current_manifest_sha256"],
+        },
+        headers=ORIGIN,
+    )
+    assert stale.status_code == 409
+    assert "changed since the preview" in stale.json()["detail"].lower()
+    # A fresh preview uses the new current hash and applies cleanly.
+    fresh = client.post(
+        f"/api/settings/extensions/{ext_id}/manifest/preview",
+        json={"manifest_toml": MANIFEST_V2},
+        headers=ORIGIN,
+    ).json()
+    assert fresh["current_manifest_sha256"] == preview["manifest_sha256"]
+    applied = client.put(
+        f"/api/settings/extensions/{ext_id}/manifest",
+        json={
+            "manifest_toml": MANIFEST_V2,
+            "expected_manifest_sha256": fresh["current_manifest_sha256"],
+        },
+        headers=ORIGIN,
+    )
+    assert applied.status_code == 200

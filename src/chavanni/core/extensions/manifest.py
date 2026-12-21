@@ -356,6 +356,17 @@ def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def manifests_equal(left: object, right: object) -> bool:
+    """Compare stored/parsed manifests while normalizing legacy missing `requires`."""
+    if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+        return left == right
+    left_norm = dict(left)
+    right_norm = dict(right)
+    left_norm["requires"] = manifest_requires(left)
+    right_norm["requires"] = manifest_requires(right)
+    return _canonical_json(left_norm) == _canonical_json(right_norm)
+
+
 def _setting_properties(manifest: Mapping[str, Any]) -> Mapping[str, Any]:
     settings = manifest.get("settings")
     if isinstance(settings, Mapping) and isinstance(settings.get("properties"), Mapping):
@@ -377,6 +388,19 @@ def manifest_update_diff(
     new_scopes = set(new_manifest.scopes)
     old_props = _setting_properties(current_manifest)
     new_props = new_manifest.settings_schema.get("properties", {})
+    old_settings = current_manifest.get("settings")
+    old_required_raw = (
+        old_settings.get("required", [])
+        if isinstance(old_settings, Mapping)
+        else []
+    )
+    old_required = {
+        str(x) for x in old_required_raw
+    } if isinstance(old_required_raw, list) else set()
+    new_required_raw = new_manifest.settings_schema.get("required", [])
+    new_required = {
+        str(x) for x in new_required_raw
+    } if isinstance(new_required_raw, list) else set()
     old_keys = set(str(k) for k in old_props)
     new_keys = set(str(k) for k in new_props)
     common_settings = old_keys & new_keys
@@ -429,6 +453,8 @@ def manifest_update_diff(
             "removed": sorted(old_keys - new_keys),
             "type_changed": type_changed,
             "changed": changed_settings,
+            "required_added": sorted(new_required - old_required),
+            "required_removed": sorted(old_required - new_required),
         },
         "actions": {
             "added": sorted(set(new_actions) - set(old_actions)),
@@ -459,6 +485,11 @@ def manifest_update_diff(
         warnings.append(
             "Changing a setting's type can reject the update if an instance has an incompatible "
             "saved value; fix that instance's setting first."
+        )
+    if diff["settings"]["required_added"] or diff["settings"]["required_removed"]:
+        warnings.append(
+            "Changing which settings are required can affect validation for every instance; "
+            "review existing values before applying."
         )
     return {
         "changed": bool(

@@ -1283,6 +1283,7 @@ def settings_preview_extension_manifest(
             **_manifest_preview_fields(manifest),
             "current_version": str(ext.get("version") or ""),
             "manifest_sha256": manifest_canonical_hash(manifest),
+            "current_manifest_sha256": manifest_canonical_hash(current),
             "changed": result["changed"],
             "diff": result["diff"],
             "warnings": result["warnings"],
@@ -1309,8 +1310,20 @@ def settings_update_manifest(
     with _real_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         text = _manifest_text_from_body(body)
+        expected = body.get("expected_manifest_sha256")
+        if expected is not None and not isinstance(expected, str):
+            raise HTTPException(
+                status_code=400, detail="expected_manifest_sha256 must be text."
+            )
         try:
-            ext = ext_tokens.update_manifest(conn, extension_id, text)
+            ext = ext_tokens.update_manifest(
+                conn,
+                extension_id,
+                text,
+                expected_manifest_sha256=expected,
+            )
+        except ext_tokens.ManifestUpdateConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ManifestError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return ext
