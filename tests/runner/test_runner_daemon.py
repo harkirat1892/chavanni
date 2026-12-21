@@ -1038,7 +1038,7 @@ def test_stop_cancels_inflight_official_git_clone_and_cleans_staging(tmp_path: P
 def test_runner_ui_reuses_chavanni_design_tokens():
     from chavanni_runner.ui import UI_HTML
 
-    theme = (Path(__file__).resolve().parents[1] / "frontend/src/styles/theme.css").read_text()
+    theme = (Path(__file__).resolve().parents[2] / "frontend/src/styles/theme.css").read_text()
     for token, value in (
         ("--cv-surface", "#f3ead8"),
         ("--cv-rail", "#efe4cf"),

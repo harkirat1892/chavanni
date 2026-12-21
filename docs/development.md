@@ -51,14 +51,14 @@ Binary files (NUL in first 8 KB) are skipped, so never commit raw statements.
 
 ## Runner and extensions
 
-- Runner code/tests live in `src/chavanni_runner/` and `tests/test_runner_*.py`; `scripts/check.sh` includes them.
+- Runner code/tests live in `src/chavanni_runner/` and `tests/runner/test_runner_*.py`; `scripts/check.sh` includes them.
 - Runner loopback tests are marked `runner_http`.
 - Official marketplace plugin authoring lives in the separate
   [chavanni-extensions](https://github.com/shantanugoel/chavanni-extensions) repo.
 - Cross-repo smoke against a local extension checkout:
 
 ```bash
-CHAVANNI_EXTENSIONS_DIR=/path/to/chavanni-extensions uv run pytest -q tests/test_runner_official_marketplace.py
+CHAVANNI_EXTENSIONS_DIR=/path/to/chavanni-extensions uv run pytest -q tests/runner/test_runner_official_marketplace.py
 ```
 
 - Runner container: `Dockerfile.runner` and `docker-compose.runner.yml`; the default `docker-compose.yml`

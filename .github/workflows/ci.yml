@@ -77,7 +77,7 @@ jobs:
       - name: Cross-repo runner official marketplace smoke
         run: |
           git clone --depth 1 https://github.com/shantanugoel/chavanni-extensions.git "$RUNNER_TEMP/extensions-repo"
-          CHAVANNI_EXTENSIONS_DIR="$RUNNER_TEMP/extensions-repo" uv run pytest -q tests/test_runner_official_marketplace.py
+          CHAVANNI_EXTENSIONS_DIR="$RUNNER_TEMP/extensions-repo" uv run pytest -q tests/runner/test_runner_official_marketplace.py
 
   fresh-install:
     name: Fresh clone (${{ matrix.install }})

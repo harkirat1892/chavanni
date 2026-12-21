@@ -10,12 +10,12 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from ca_world import PAN_A, PAN_B, World
 from chavanni.core import clock
 from chavanni.core.db.connect import write_tx
 from chavanni.core.extensions.tokens import pause_tokens_on_db
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.corporate_action_world import PAN_A, PAN_B, World
 
 ORIGIN = {"Origin": "https://localhost"}
 
@@ -935,7 +935,7 @@ def test_manual_preview_stages_and_waits_in_to_review_after_restart(world: World
 
 
 def test_change_account_link_isin_map_and_review_links(world: World) -> None:
-    from ca_world import PAN_A
+    from tests.support.corporate_action_world import PAN_A
 
     client = _client(world)
     inst = world.instrument(isin="INE000A01011")

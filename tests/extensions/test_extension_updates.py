@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from ca_world import World
 from chavanni.core.db.connect import write_tx
 from chavanni.core.extensions.features import SUPPORTED_EXTENSION_FEATURES
 from chavanni.core.extensions.manifest import (
@@ -19,6 +18,7 @@ from chavanni.core.extensions.manifest import (
     parse_manifest,
 )
 from chavanni.core.extensions.scopes import SUPPORTED_CONTRACTS
+from tests.support.corporate_action_world import World
 
 ORIGIN = {"Origin": "https://localhost"}
 

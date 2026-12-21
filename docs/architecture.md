@@ -157,8 +157,8 @@ fallback. Per-holding lookup toggles allow disabling requests that name individu
   nonce shell, 0600 secret files, allowlisted process env, `shell=False`, immutable plugin snapshots, explicit
   trust for non-official marketplaces, redacted bounded logs. Core backups do not include runner secrets.
 
-Detailed security behavior is covered by `tests/test_security*.py`, `tests/test_issue204_extensions.py` and
-`tests/test_runner_*.py`; operational guidance is in [Operations](operations.md#security).
+Detailed security behavior is covered by `tests/web/test_security*.py`, `tests/extensions/test_issue204_extensions.py` and
+`tests/runner/test_runner_*.py`; operational guidance is in [Operations](operations.md#security).
 
 ## Verification
 
