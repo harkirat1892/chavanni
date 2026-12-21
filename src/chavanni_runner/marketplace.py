@@ -1017,7 +1017,7 @@ def _migrate_conflicting_custom_names(store: RunnerStore, state: dict[str, Any])
         changed = True
     if renames:
         for plugin in state.get("plugins", []):
-            if not isinstance(plugin, dict):
+            if not isinstance(plugin, dict) or plugin.get("official") is True:
                 continue
             old_market = str(plugin.get("marketplace") or "")
             if old_market in renames:
