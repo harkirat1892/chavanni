@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
+from chavanni_runner import cli
 from chavanni_runner import marketplace as mkt
 from chavanni_runner.server import RunnerServer
 from chavanni_runner.store import RunnerStore
@@ -202,7 +203,7 @@ def test_preview_and_upgrade_block_missing_feature(tmp_path: Path) -> None:
         server.stop()
 
 
-def test_manifest_and_scope_mismatch_stage_then_check_and_activate(tmp_path: Path) -> None:
+def test_manifest_and_scope_mismatch_stage_then_check_and_activate(tmp_path: Path, capsys) -> None:
     store, server = _start_server(tmp_path)
     source = tmp_path / "market"
     _write_market(source, "0.1.0")
@@ -210,8 +211,11 @@ def test_manifest_and_scope_mismatch_stage_then_check_and_activate(tmp_path: Pat
         assert client.post("/api/marketplaces", json={"name": "demo", "source": str(source)}).status_code == 201
         assert client.post("/api/plugins/demo-ext/install", json={"trust": True}).status_code == 200
         old_hash = mkt.manifest_compatibility_info(_manifest("0.1.0"))["manifest_sha256"]
-        new_manifest = _manifest("0.2.0", scopes='submit = ["files", "statements"]')
+        new_manifest = _manifest(
+            "0.2.0", scopes='submit = ["files"]\npublish = ["cards"]'
+        )
         new_hash = mkt.manifest_compatibility_info(new_manifest)["manifest_sha256"]
+        assert "publish:reports" in mkt.manifest_compatibility_info(new_manifest)["scopes"]
         state: dict[str, Any] = {
             "status": 200,
             "body": {
@@ -224,7 +228,9 @@ def test_manifest_and_scope_mismatch_stage_then_check_and_activate(tmp_path: Pat
         try:
             with _chavanni(state) as fake:
                 _prepare_instance(client, fake.url)
-                _write_market(source, "0.2.0", scopes='submit = ["files", "statements"]')
+                _write_market(
+                    source, "0.2.0", scopes='submit = ["files"]\npublish = ["cards"]'
+                )
                 assert client.post("/api/marketplaces/demo/update", json={}).status_code == 200
                 preview = client.get("/api/plugins/demo-ext/preview?marketplace=demo").json()
                 assert preview["compatibility"]["status"] == "needs_manifest"
@@ -241,10 +247,23 @@ def test_manifest_and_scope_mismatch_stage_then_check_and_activate(tmp_path: Pat
                 assert "0.2.0" in pending["target_manifest_toml"]
                 assert pending["current"]["version"] == "0.1.0"
                 assert mkt.installed_plugins(store)[0]["version"] == "0.1.0"
+                # The CLI prints the staged target manifest even if the marketplace moved on.
+                _write_market(source, "0.3.0")
+                assert client.post("/api/marketplaces/demo/update", json={}).status_code == 200
+                capsys.readouterr()
+                assert cli.main(
+                    ["--home", str(store.home), "--port", str(server.port), "plugin", "manifest", "demo-ext"]
+                ) == 0
+                out = capsys.readouterr().out
+                assert 'version = "0.2.0"' in out and "0.3.0" not in out
+                _write_market(
+                    source, "0.2.0", scopes='submit = ["files"]\npublish = ["cards"]'
+                )
+                assert client.post("/api/marketplaces/demo/update", json={}).status_code == 200
 
                 # Owner updates the manifest; new scope is still pending approval.
                 state["body"]["manifest_sha256"] = new_hash
-                state["body"]["pending_scopes"] = ["submit:statements"]
+                state["body"]["pending_scopes"] = ["publish:reports"]
                 target = pending["target"]
                 current = pending["current"]
                 expected = {
@@ -293,7 +312,7 @@ def test_manifest_and_scope_mismatch_stage_then_check_and_activate(tmp_path: Pat
             server.stop()
 
 
-def test_old_chavanni_and_unreachable_allow_unverified_updates(tmp_path: Path) -> None:
+def test_old_chavanni_and_unreachable_allow_unverified_updates(tmp_path: Path, capsys) -> None:
     store, server = _start_server(tmp_path)
     source = tmp_path / "market"
     _write_market(source, "0.1.0")
@@ -320,11 +339,16 @@ def test_old_chavanni_and_unreachable_allow_unverified_updates(tmp_path: Path) -
             assert "actions.long_poll" in blocked.json()["error"]
 
     # Fake Chavanni is now stopped, so rollback preflight warns/allows and marks unverified.
-    with _client(server) as client:
-        rolled = client.post("/api/plugins/demo-ext/rollback", json={"to": "0.1.0"})
-        assert rolled.status_code == 200, rolled.text
-        assert rolled.json()["plugin"]["version"] == "0.1.0"
-        assert rolled.json()["plugin"]["compatibility"]["status"] == "unverified"
+    capsys.readouterr()
+    assert cli.main(
+        ["--home", str(store.home), "--port", str(server.port), "plugin", "rollback", "demo-ext", "--to", "0.1.0"]
+    ) == 0
+    rollback_out = capsys.readouterr().out
+    assert "Compatibility: unverified" in rollback_out
+    assert "Warning:" in rollback_out
+    active = mkt.installed_plugins(store)[0]
+    assert active["version"] == "0.1.0"
+    assert active["compatibility"]["status"] == "unverified"
     server.stop()
 
 

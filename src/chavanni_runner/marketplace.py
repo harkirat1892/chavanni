@@ -1527,16 +1527,29 @@ def _snapshot_manifest_meta(
 
 
 def _scope_tokens(raw: object) -> set[str]:
+    """Normalize manifest scopes with the same aliases as core manifest_scopes()."""
     tokens: set[str] = set()
     if isinstance(raw, dict):
-        for kind, values in raw.items():
-            kind_text = str(kind).strip().lower()
-            items = values if isinstance(values, list) else [values]
+        for kind in ("read", "propose", "submit", "publish"):
+            values = raw.get(kind, []) or []
+            items = [values] if isinstance(values, str) else values
+            if not isinstance(items, list):
+                continue
+            prefix = f"{kind}:"
             for value in items:
                 text = str(value).strip().lower()
                 if not text:
                     continue
-                tokens.add(text if ":" in text else f"{kind_text}:{text}")
+                if not text.startswith(prefix):
+                    text = prefix + text
+                if text in (
+                    "publish:holding_note",
+                    "publish:cards",
+                    "publish:card",
+                    "publish:note",
+                ):
+                    text = "publish:reports"
+                tokens.add(text)
     elif isinstance(raw, list):
         for value in raw:
             tokens.add(str(value).strip().lower())

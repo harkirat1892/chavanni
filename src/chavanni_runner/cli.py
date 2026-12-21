@@ -254,16 +254,32 @@ def _print_preview(data: dict[str, Any]) -> None:
         print("  No running service instances need restart.")
 
 
+def _print_compatibility(plugin: dict[str, Any]) -> None:
+    compat = plugin.get("compatibility") or {}
+    if not isinstance(compat, dict):
+        return
+    status = str(compat.get("status") or "")
+    if status and status not in ("ok", "not_applicable"):
+        print(f"Compatibility: {status}")
+    for warning in compat.get("warnings") or []:
+        print(f"Warning: {warning}")
+
+
 def _cmd_plugin(args: argparse.Namespace) -> int:
     if args.action == "manifest":
         data = _request(args, "GET", "/api/plugins")
-        item = next(
-            (p for p in data.get("available", []) if str(p.get("id")) == args.id),
-            None,
-        ) or next(
+        installed = next(
             (p for p in data.get("installed", []) if str(p.get("id")) == args.id),
             None,
         )
+        pending = installed.get("pending_update") if installed else None
+        if pending and pending.get("target_manifest_toml"):
+            print(str(pending["target_manifest_toml"]), end="")
+            return 0
+        item = next(
+            (p for p in data.get("available", []) if str(p.get("id")) == args.id),
+            None,
+        ) or installed
         if item is None:
             raise RunnerError(f"Plugin '{args.id}' was not found in the configured marketplaces.")
         text = str(item.get("manifest_toml") or "")
@@ -345,6 +361,8 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
                         f"for {item.get('name') or item.get('id')} at {item.get('url')}."
                     )
                 print("  Then rerun this command or click Check & activate in the runner UI.")
+            for warning in comp.get("warnings") or []:
+                print(f"Warning: {warning}")
             return 0
         verb = "Upgraded" if args.action == "upgrade" else "Installed"
         print(f"{verb} plugin {data['plugin']['id']} ({data['plugin']['version']}).")
@@ -361,6 +379,7 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
                 "Plugin updated, but one or more running instances could not restart; "
                 "check their logs and restore/roll back the plugin if needed."
             )
+        _print_compatibility(data.get("plugin") or {})
         return 0
     if args.action == "rollback":
         body: dict[str, Any] = {}
@@ -381,6 +400,7 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
                 "Plugin rolled back, but one or more running instances could not restart; "
                 "check their logs and restart them."
             )
+        _print_compatibility(data.get("plugin") or {})
         return 0
     if args.action == "uninstall":
         _request(args, "DELETE", f"/api/plugins/{args.id}")

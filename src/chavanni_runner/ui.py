@@ -345,6 +345,10 @@ summary { cursor: pointer; font-weight: 600; }
     $("error").hidden = !state.error;
     $("error").textContent = state.error || "";
   }
+  function compatibilityNotice(plugin, base) {
+    const warnings = (plugin && plugin.compatibility && plugin.compatibility.warnings) || [];
+    return warnings.length ? base + " " + warnings.join(" ") : base;
+  }
   function renderWizardBusy() {
     const el = document.getElementById("wizard-busy");
     if (!el) return;
@@ -841,9 +845,9 @@ summary { cursor: pointer; font-weight: 600; }
       : 'Approve the new scopes for each listed extension, then click Check & activate.';
     return '<div class="callout warn pending-update"><div class="row"><div><strong>Update staged: v' + esc(target.version || "") + ' — ' +
       esc(pending.reason === "needs_manifest" ? "needs Chavanni manifest update" : "needs scope approval") + '</strong>' +
-      '<div class="muted">Current snapshot v' + esc(p.version || "") + ' remains active. ' + esc(guidance) + '</div>' +
+      '<div class="muted">Current snapshot v' + esc(p.installed_version || "") + ' remains active. ' + esc(guidance) + '</div>' +
       (rows ? '<ul class="diff-list">' + rows + '</ul>' : '') +
-      '</div><div class="pill-row"><button type="button" data-action="copy-pending-manifest" data-id="' + esc(p.id) + '">Copy manifest</button></div></div></div>';
+      '</div>' + (pending.reason === "needs_manifest" ? '<div class="pill-row"><button type="button" data-action="copy-pending-manifest" data-id="' + esc(p.id) + '">Copy manifest</button></div>' : '') + '</div></div>';
   }
   function renderPluginHistory(p) {
     const history = p.history || [];
@@ -888,6 +892,7 @@ summary { cursor: pointer; font-weight: 600; }
       (installedGroup && p.used_by ? '<div class="muted">Used by ' + p.used_by + ' extension' + (p.used_by === 1 ? '' : 's') + '</div>' : '') +
       (p.usage ? '<div class="muted">usage: <code>' + esc(p.usage) + '</code></div>' : '') +
       (installedGroup && p.activation_status === "failed" && p.activation_error ? '<div class="callout warn">Last activation failed: ' + esc(p.activation_error) + '</div>' : '') +
+      (installedGroup && p.compatibility && (p.compatibility.warnings || []).length ? '<div class="callout warn">' + (p.compatibility.warnings || []).map((w) => esc(w)).join('<br>') + '</div>' : '') +
       (installedGroup ? renderPendingUpdate(p) : '') +
       (installedGroup ? renderPluginHistory(p) : '') +
       '</div><div class="pill-row">' + actions + '</div></div></article>';
@@ -1268,7 +1273,7 @@ summary { cursor: pointer; font-weight: 600; }
           setNotice("Update staged to v" + (res.staged.target && res.staged.target.version ? res.staged.target.version : "") + "; follow the Chavanni connection steps in Plugins, then click Check & activate.");
         } else if (res.changed === false) {
           setNotice("Plugin is already at this snapshot; no changes made.");
-        } else setNotice("Plugin upgraded to v" + (res.plugin && res.plugin.version ? res.plugin.version : "") + ".");
+        } else setNotice(compatibilityNotice(res.plugin, "Plugin upgraded to v" + (res.plugin && res.plugin.version ? res.plugin.version : "") + "."));
         render();
         renderError();
       });
@@ -1316,7 +1321,7 @@ summary { cursor: pointer; font-weight: 600; }
         } else if (res.staged) {
           setNotice("Update is still staged; complete the Chavanni connection steps and try again.");
         } else {
-          setNotice("Plugin upgraded to v" + (res.plugin && res.plugin.version ? res.plugin.version : "") + ".");
+          setNotice(compatibilityNotice(res.plugin, "Plugin upgraded to v" + (res.plugin && res.plugin.version ? res.plugin.version : "") + "."));
         }
         render();
         renderError();
@@ -1332,7 +1337,7 @@ summary { cursor: pointer; font-weight: 600; }
         await refreshCore();
         if (res.restart_errors && res.restart_errors.length) {
           state.error = "Plugin rolled back, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ") + " Check logs or use Snapshots & rollback again.";
-        } else setNotice("Plugin rolled back to v" + (res.plugin && res.plugin.version ? res.plugin.version : version) + ".");
+        } else setNotice(compatibilityNotice(res.plugin, "Plugin rolled back to v" + (res.plugin && res.plugin.version ? res.plugin.version : version) + "."));
         render();
         renderError();
       });
