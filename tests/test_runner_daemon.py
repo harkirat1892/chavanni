@@ -1069,6 +1069,10 @@ def test_runner_ui_reuses_chavanni_design_tokens():
         "data-history-id",
         "historyOpen",
         "toggle",
+        "data-action=\"check-activate-plugin\"",
+        "data-action=\"copy-pending-manifest\"",
+        "renderPendingUpdate",
+        "compatibility unverified",
     ):
         assert marker in UI_HTML
 

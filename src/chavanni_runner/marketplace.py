@@ -1466,6 +1466,44 @@ def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def manifest_compatibility_info(manifest_toml: str, *, label: str = "Plugin") -> dict[str, Any]:
+    """Parse manifest compatibility fields using the same canonical hash as Chavanni."""
+    parsed = _parse_manifest(manifest_toml, label=label)
+    contract = str(parsed.get("contract") or "chavanni/1").strip()
+    requires_raw = parsed.get("requires")
+    if requires_raw is None:
+        requires: list[str] = []
+    elif isinstance(requires_raw, list) and all(
+        isinstance(item, str) and item.strip() for item in requires_raw
+    ):
+        requires = list(dict.fromkeys(item.strip() for item in requires_raw))
+    else:
+        raise RunnerError(
+            f"{label} manifest requires must be a list of feature names."
+        )
+    hash_input = {key: value for key, value in parsed.items() if key != "version"}
+    digest = hashlib.sha256(_canonical_json(hash_input).encode("utf-8")).hexdigest()
+    return {
+        "contract": contract,
+        "requires": requires,
+        "scopes": sorted(_scope_tokens(parsed.get("scopes"))),
+        "manifest_sha256": digest,
+        "manifest_toml": manifest_toml,
+    }
+
+
+def _read_snapshot_manifest_toml(store: RunnerStore, record: dict[str, Any]) -> str:
+    snapshot = _plugin_record_path(store, record)
+    manifest_name = str(record.get("manifest_path") or "chavanni-extension.toml")
+    path = snapshot / manifest_name
+    if path.is_symlink() or not path.is_file():
+        raise RunnerError("Installed plugin manifest is missing.")
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise RunnerError(f"Could not read installed plugin manifest: {exc}") from exc
+
+
 def _snapshot_manifest_meta(
     store: RunnerStore, record: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1492,14 +1530,16 @@ def _scope_tokens(raw: object) -> set[str]:
     tokens: set[str] = set()
     if isinstance(raw, dict):
         for kind, values in raw.items():
-            if isinstance(values, list):
-                for value in values:
-                    tokens.add(f"{kind}:{value}")
-            else:
-                tokens.add(f"{kind}:{values}")
+            kind_text = str(kind).strip().lower()
+            items = values if isinstance(values, list) else [values]
+            for value in items:
+                text = str(value).strip().lower()
+                if not text:
+                    continue
+                tokens.add(text if ":" in text else f"{kind_text}:{text}")
     elif isinstance(raw, list):
         for value in raw:
-            tokens.add(str(value))
+            tokens.add(str(value).strip().lower())
     return tokens
 
 
@@ -1771,6 +1811,182 @@ def plugin_update_preview(
         }
 
 
+
+def _instance_public_rows(state: dict[str, Any], plugin_id: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": str(item.get("id") or ""),
+            "name": str(item.get("name") or item.get("id") or ""),
+            "chavanni_url": str(item.get("chavanni_url") or ""),
+            "extension_id": str(item.get("extension_id") or ""),
+            "desired_state": str(item.get("desired_state") or "stopped"),
+        }
+        for item in state.get("instances", [])
+        if isinstance(item, dict) and item.get("plugin_id") == plugin_id
+    ]
+
+
+def plugin_update_target_info(
+    store: RunnerStore,
+    plugin_id: str,
+    *,
+    marketplace: str | None = None,
+    upgrade: bool = False,
+    expected_digest: str | None = None,
+    expected_marketplace: str | None = None,
+    expected_source: str | None = None,
+    expected_official: bool | None = None,
+    expected_trusted: bool | None = None,
+    expected_current_digest: str | None = None,
+    expected_current_version: str | None = None,
+    expected_current_marketplace: str | None = None,
+    expected_current_source: str | None = None,
+) -> dict[str, Any]:
+    """Resolve and validate an update target without changing installed snapshots."""
+    with store._file_lock():
+        state = store._load_locked()
+        target = _find_plugin_source(store, state, plugin_id, marketplace)
+        _validate_expected_target(
+            target,
+            expected_digest=expected_digest,
+            expected_marketplace=expected_marketplace,
+            expected_source=expected_source,
+            expected_official=expected_official,
+            expected_trusted=expected_trusted,
+        )
+        bundle = state.get("plugins", {}).get(plugin_id)
+        existing = (
+            bundle["active"]
+            if isinstance(bundle, dict) and isinstance(bundle.get("active"), dict)
+            else None
+        )
+        _validate_expected_current(
+            existing,
+            expected_digest=expected_current_digest,
+            expected_version=expected_current_version,
+            expected_marketplace=expected_current_marketplace,
+            expected_source=expected_current_source,
+        )
+        instances = _instance_public_rows(state, plugin_id)
+        if existing and str(existing.get("mode")) != str(target["mode"]) and instances:
+            raise RunnerError(
+                f"Cannot change plugin '{plugin_id}' mode from {existing.get('mode')} "
+                f"to {target['mode']} while extensions use it. Remove those extensions first."
+            )
+        if existing and not upgrade and not _installed_matches_target(existing, target):
+            raise RunnerError(
+                f"Plugin '{plugin_id}' is already installed at version {existing.get('version')}; "
+                "use upgrade/reinstall to change the installed snapshot."
+            )
+        target_manifest = manifest_compatibility_info(
+            str(target.get("manifest_toml") or ""), label=f"Plugin '{plugin_id}'"
+        )
+        current_manifest = (
+            manifest_compatibility_info(
+                _read_snapshot_manifest_toml(store, existing),
+                label=f"Installed plugin '{plugin_id}'",
+            )
+            if existing
+            else {"scopes": [], "requires": [], "manifest_sha256": "", "contract": ""}
+        )
+        return {
+            "plugin_id": plugin_id,
+            "up_to_date": bool(existing and _installed_matches_target(existing, target)),
+            "target": {
+                "id": plugin_id,
+                "name": target["name"],
+                "version": target["version"],
+                "digest": target["digest"],
+                "marketplace": target["marketplace"],
+                "marketplace_source": str(target.get("marketplace_source") or ""),
+                "official": bool(target["official"]),
+                "trusted": bool(target["trusted"]),
+                "mode": target["mode"],
+                "contract": target_manifest["contract"],
+                "requires": target_manifest["requires"],
+                "scopes": target_manifest["scopes"],
+                "manifest_sha256": target_manifest["manifest_sha256"],
+                "manifest_toml": target_manifest["manifest_toml"],
+            },
+            "current": (
+                {
+                    "version": existing.get("version"),
+                    "digest": existing.get("digest"),
+                    "marketplace": existing.get("marketplace"),
+                    "marketplace_source": str(existing.get("marketplace_source") or ""),
+                    "official": bool(existing.get("official")),
+                    "trusted": bool(existing.get("trusted")),
+                    "mode": existing.get("mode"),
+                    "contract": current_manifest["contract"],
+                    "requires": current_manifest["requires"],
+                    "scopes": current_manifest["scopes"],
+                    "manifest_sha256": current_manifest["manifest_sha256"],
+                }
+                if existing
+                else None
+            ),
+            "instances": instances,
+        }
+
+
+def get_pending_update(store: RunnerStore, plugin_id: str) -> dict[str, Any] | None:
+    with store._file_lock():
+        state = store._load_locked()
+        item = state.get("pending_updates", {}).get(plugin_id)
+        return dict(item) if isinstance(item, dict) else None
+
+
+def stage_pending_update(
+    store: RunnerStore,
+    plugin_id: str,
+    info: dict[str, Any],
+    report: dict[str, Any],
+) -> dict[str, Any]:
+    target = info["target"]
+    pending = {
+        "plugin_id": plugin_id,
+        "reason": str(report.get("status") or "needs_manifest"),
+        "target": {
+            "version": target.get("version"),
+            "digest": target.get("digest"),
+            "marketplace": target.get("marketplace"),
+            "marketplace_source": target.get("marketplace_source") or "",
+            "official": bool(target.get("official")),
+            "trusted": bool(target.get("trusted")),
+            "mode": target.get("mode"),
+            "contract": target.get("contract"),
+            "requires": list(target.get("requires") or []),
+            "scopes": list(target.get("scopes") or []),
+            "manifest_sha256": target.get("manifest_sha256"),
+        },
+        "target_manifest_toml": str(target.get("manifest_toml") or ""),
+        "current": {
+            "digest": (info.get("current") or {}).get("digest") or "",
+            "version": (info.get("current") or {}).get("version") or "",
+            "marketplace": (info.get("current") or {}).get("marketplace") or "",
+            "marketplace_source": (info.get("current") or {}).get("marketplace_source") or "",
+        },
+        "compatibility": report,
+        "staged_at": _utc(),
+    }
+    with store._file_lock():
+        state = store._load_locked()
+        state.setdefault("pending_updates", {})[plugin_id] = pending
+        store._save_locked(state)
+    return pending
+
+
+def clear_pending_update(store: RunnerStore, plugin_id: str) -> bool:
+    with store._file_lock():
+        state = store._load_locked()
+        pending = state.setdefault("pending_updates", {})
+        if plugin_id not in pending:
+            return False
+        pending.pop(plugin_id, None)
+        store._save_locked(state)
+        return True
+
+
 def _new_plugin_record(plugin: dict[str, Any], rel: str, digest: str) -> dict[str, Any]:
     return {
         "id": str(plugin["id"]),
@@ -1975,6 +2191,7 @@ def install_plugin_with_result(
                 "active": record,
                 "history": history,
             }
+            state.setdefault("pending_updates", {}).pop(plugin_id, None)
             try:
                 store._save_locked(state)
             except BaseException:
@@ -2055,6 +2272,7 @@ def finalize_plugin_activation(
     error: str | None = None,
     expected_digest: str | None = None,
     expected_path: str | None = None,
+    compatibility: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Mark an update/rollback activation result and prune old snapshots on success."""
     with store._file_lock():
@@ -2074,6 +2292,8 @@ def finalize_plugin_activation(
                 "Plugin activation changed before it could be finalized; retry the update."
             )
         history = list(bundle.get("history", []))
+        if compatibility is not None:
+            active["compatibility"] = dict(compatibility)
         if error:
             active["activation_status"] = "failed"
             active["activation_error"] = str(error)[:500]
@@ -2106,71 +2326,81 @@ def finalize_plugin_activation(
         return active
 
 
+def _rollback_target_locked(
+    store: RunnerStore,
+    state: dict[str, Any],
+    plugin_id: str,
+    to: str | None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    bundle = state.get("plugins", {}).get(plugin_id)
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
+        raise RunnerError(f"Plugin '{plugin_id}' is not installed.")
+    active = bundle["active"]
+    history = [dict(x) for x in bundle.get("history", []) if isinstance(x, dict)]
+    if not history:
+        raise RunnerError(
+            f"Plugin '{plugin_id}' has no previous snapshot to roll back to."
+        )
+    target: dict[str, Any] | None = None
+    if to is None or not str(to).strip():
+        target = history[-1]
+    else:
+        wanted = str(to).strip()
+        if str(active.get("version")) == wanted or str(active.get("digest")) == wanted:
+            raise RunnerError("That snapshot is already active.")
+        matches = [
+            rec
+            for rec in history
+            if str(rec.get("version")) == wanted or str(rec.get("digest")) == wanted
+        ]
+        if not matches and len(wanted) >= 7:
+            matches = [
+                rec
+                for rec in history
+                if str(rec.get("digest") or "").startswith(wanted)
+            ]
+        if not matches:
+            raise RunnerError(
+                f"No previous snapshot of '{plugin_id}' matches '{wanted}'."
+            )
+        unique = {
+            (str(rec.get("digest") or ""), str(rec.get("path") or "")): rec
+            for rec in matches
+        }
+        if len(unique) > 1:
+            raise RunnerError(
+                f"Several previous snapshots of '{plugin_id}' match '{wanted}'; pass a digest."
+            )
+        target = next(iter(unique.values()))
+    if str(target.get("digest")) == str(active.get("digest")) and str(
+        target.get("path")
+    ) == str(active.get("path")):
+        raise RunnerError("That snapshot is already active.")
+    instances = [
+        i
+        for i in state.get("instances", [])
+        if isinstance(i, dict) and i.get("plugin_id") == plugin_id
+    ]
+    if str(target.get("mode")) != str(active.get("mode")) and instances:
+        raise RunnerError(
+            f"Cannot change plugin '{plugin_id}' mode from {active.get('mode')} "
+            f"to {target.get('mode')} while extensions use it. Remove those extensions first."
+        )
+    target_path = _plugin_record_path(store, target)
+    _verify_snapshot_contents(
+        target_path,
+        str(target.get("digest") or ""),
+        label="Retained plugin snapshot",
+    )
+    return active, history, target
+
+
 def rollback_plugin(
     store: RunnerStore, plugin_id: str, *, to: str | None = None
 ) -> dict[str, Any]:
     with store._file_lock():
         state = store._load_locked()
-        bundle = state.get("plugins", {}).get(plugin_id)
-        if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
-            raise RunnerError(f"Plugin '{plugin_id}' is not installed.")
-        active = bundle["active"]
-        history = [dict(x) for x in bundle.get("history", []) if isinstance(x, dict)]
-        if not history:
-            raise RunnerError(
-                f"Plugin '{plugin_id}' has no previous snapshot to roll back to."
-            )
-        target: dict[str, Any] | None = None
-        if to is None or not str(to).strip():
-            target = history[-1]
-        else:
-            wanted = str(to).strip()
-            if str(active.get("version")) == wanted or str(active.get("digest")) == wanted:
-                raise RunnerError("That snapshot is already active.")
-            matches = [
-                rec
-                for rec in history
-                if str(rec.get("version")) == wanted or str(rec.get("digest")) == wanted
-            ]
-            if not matches and len(wanted) >= 7:
-                matches = [
-                    rec
-                    for rec in history
-                    if str(rec.get("digest") or "").startswith(wanted)
-                ]
-            if not matches:
-                raise RunnerError(
-                    f"No previous snapshot of '{plugin_id}' matches '{wanted}'."
-                )
-            unique = {
-                (str(rec.get("digest") or ""), str(rec.get("path") or "")): rec
-                for rec in matches
-            }
-            if len(unique) > 1:
-                raise RunnerError(
-                    f"Several previous snapshots of '{plugin_id}' match '{wanted}'; pass a digest."
-                )
-            target = next(iter(unique.values()))
-        if str(target.get("digest")) == str(active.get("digest")) and str(
-            target.get("path")
-        ) == str(active.get("path")):
-            raise RunnerError("That snapshot is already active.")
-        instances = [
-            i
-            for i in state.get("instances", [])
-            if isinstance(i, dict) and i.get("plugin_id") == plugin_id
-        ]
-        if str(target.get("mode")) != str(active.get("mode")) and instances:
-            raise RunnerError(
-                f"Cannot change plugin '{plugin_id}' mode from {active.get('mode')} "
-                f"to {target.get('mode')} while extensions use it. Remove those extensions first."
-            )
-        target_path = _plugin_record_path(store, target)
-        _verify_snapshot_contents(
-            target_path,
-            str(target.get("digest") or ""),
-            label="Retained plugin snapshot",
-        )
+        active, history, target = _rollback_target_locked(store, state, plugin_id, to)
         target_rel = str(target.get("path") or "")
         remaining = []
         seen_paths = {target_rel}
@@ -2190,8 +2420,51 @@ def rollback_plugin(
         new_active["activation_status"] = "pending"
         new_active["activation_error"] = None
         state["plugins"][plugin_id] = {"active": new_active, "history": remaining}
+        state.setdefault("pending_updates", {}).pop(plugin_id, None)
         store._save_locked(state)
         return new_active
+
+
+def rollback_target_info(
+    store: RunnerStore, plugin_id: str, *, to: str | None = None
+) -> dict[str, Any]:
+    with store._file_lock():
+        state = store._load_locked()
+        active, history, target = _rollback_target_locked(store, state, plugin_id, to)
+        target_manifest = manifest_compatibility_info(
+            _read_snapshot_manifest_toml(store, target),
+            label=f"Retained plugin snapshot '{plugin_id}'",
+        )
+        current_manifest = manifest_compatibility_info(
+            _read_snapshot_manifest_toml(store, active),
+            label=f"Installed plugin '{plugin_id}'",
+        )
+        return {
+            "plugin_id": plugin_id,
+            "target": {
+                "id": plugin_id,
+                "name": target.get("name"),
+                "version": target.get("version"),
+                "digest": target.get("digest"),
+                "marketplace": target.get("marketplace"),
+                "mode": target.get("mode"),
+                "contract": target_manifest["contract"],
+                "requires": target_manifest["requires"],
+                "scopes": target_manifest["scopes"],
+                "manifest_sha256": target_manifest["manifest_sha256"],
+                "manifest_toml": target_manifest["manifest_toml"],
+            },
+            "current": {
+                "version": active.get("version"),
+                "digest": active.get("digest"),
+                "contract": current_manifest["contract"],
+                "requires": current_manifest["requires"],
+                "scopes": current_manifest["scopes"],
+                "manifest_sha256": current_manifest["manifest_sha256"],
+            },
+            "instances": _instance_public_rows(state, plugin_id),
+            "to": target.get("version") or target.get("digest"),
+        }
 
 
 def uninstall_plugin(store: RunnerStore, plugin_id: str) -> None:
@@ -2221,6 +2494,7 @@ def uninstall_plugin(store: RunnerStore, plugin_id: str) -> None:
             for pid, item in state.get("plugins", {}).items()
             if pid != plugin_id
         }
+        state.setdefault("pending_updates", {}).pop(plugin_id, None)
         store._save_locked(state)
         removed: set[str] = set()
         errors: list[str] = []

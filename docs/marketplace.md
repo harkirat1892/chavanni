@@ -101,7 +101,9 @@ confirmation; official plugins require only explicit install/upgrade. The runner
 plus two previous snapshots per plugin for rollback (successful activations prune older ones; uninstall
 removes them all). Retained snapshots are digest-verified before rollback. A plugin's service/tool mode cannot
 change while extensions use it. A version-only manifest bump does not require a Chavanni connection manifest
-update.
+update. The runner preflights each connected Chavanni for required feature tokens; a connection manifest update
+or new scope approval is staged in Plugins until the owner updates Connections, while unreachable/old Chavanni
+is warned as unverified.
 Removing a marketplace refuses while an installed plugin belongs to it. Uninstall those plugins first;
 retained snapshots stay usable for rollback even if their source marketplace is later removed, and are
 immutable until upgraded/rolled back/uninstalled.

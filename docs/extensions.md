@@ -78,8 +78,10 @@ Secrets belong in the extension's environment, never in settings.
   `reports.cards`). Tokens are append-only within a contract major; do not add one for optional fields or bug
   fixes. Chavanni rejects unknown tokens when adding/updating a manifest and advertises supported tokens plus
   its contract list on `GET /api/ext/connection`.
-- New extensions should check `GET /api/ext/connection` at startup (404 on older Chavanni means base
-  `chavanni/1` only) and fail clearly if a required token is missing. Old manifests without `requires` stay valid.
+- New extensions should call the SDK helper `client.ensure_compatible(requires)` at startup (it reads
+  `GET /api/ext/connection`; a 404 on older Chavanni means base `chavanni/1` only) and fail clearly if a
+  required token is missing. Old manifests without `requires` stay valid. The runner runs the same check before
+  activating/rolling back snapshots and stages manifest/scope changes until the Chavanni connection is ready.
 - Updating a manifest applies type-wide and keeps existing instance state, but removals are lossy: removed
   scopes revoke approvals, removed actions fail queued/claimed invocations and revoke task tokens, removed
   settings drop saved values, and changed setting types can reject the update. Connections → Update manifest

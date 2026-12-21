@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from chavanni_runner import instances
+from chavanni_runner import compatibility, instances
 from chavanni_runner import marketplace as mkt
 from chavanni_runner.store import RunnerError, RunnerStore
 from chavanni_runner.supervisor import Supervisor
@@ -559,6 +559,7 @@ class _Handler(BaseHTTPRequestHandler):
                     if not entry.get("is_active")
                 ]
                 item["history"] = history
+                item["pending_update"] = mkt.get_pending_update(store, rec["id"])
                 installed.append(item)
             self._send(200, {"available": mkt.list_plugins(store), "installed": installed})
             return
@@ -575,7 +576,20 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if len(rest) == 2 and method == "GET" and rest[1] == "preview":
             marketplace = (query.get("marketplace") or [None])[0]
-            self._send(200, mkt.plugin_update_preview(store, rest[0], marketplace=marketplace))
+            preview = mkt.plugin_update_preview(store, rest[0], marketplace=marketplace)
+            try:
+                info = mkt.plugin_update_target_info(
+                    store, rest[0], marketplace=marketplace, upgrade=True
+                )
+                preview["compatibility"] = compatibility.preflight_update(store, info)
+            except RunnerError as exc:
+                preview["compatibility"] = {
+                    "status": "blocked",
+                    "errors": [str(exc)],
+                    "warnings": [],
+                    "missing_features": [],
+                }
+            self._send(200, preview)
             return
         if len(rest) == 2 and method == "POST" and rest[1] in ("install", "upgrade"):
             body = self._read_json()
@@ -599,42 +613,135 @@ class _Handler(BaseHTTPRequestHandler):
                     raise RunnerError(f"{field} must be true or false.")
                 return value
 
+            expected_digest = opt_str("expected_digest")
+            expected_marketplace = opt_str("expected_marketplace")
+            expected_source = opt_str("expected_source", 2000)
+            expected_official = opt_bool("expected_official")
+            expected_trusted = opt_bool("expected_trusted")
+            expected_current_digest = opt_str("expected_current_digest")
+            expected_current_version = opt_str("expected_current_version")
+            expected_current_marketplace = opt_str("expected_current_marketplace")
+            expected_current_source = opt_str("expected_current_source", 2000)
             with self.daemon.lifecycle_lock:
-                rec, changed = mkt.install_plugin_with_result(
-                    store,
-                    rest[0],
-                    marketplace=body.get("marketplace"),
-                    trust_external=trust,
-                    upgrade=upgrade,
-                    expected_digest=opt_str("expected_digest"),
-                    expected_marketplace=opt_str("expected_marketplace"),
-                    expected_source=opt_str("expected_source", 2000),
-                    expected_official=opt_bool("expected_official"),
-                    expected_trusted=opt_bool("expected_trusted"),
-                    expected_current_digest=opt_str("expected_current_digest"),
-                    expected_current_version=opt_str("expected_current_version"),
-                    expected_current_marketplace=opt_str("expected_current_marketplace"),
-                    expected_current_source=opt_str("expected_current_source", 2000),
-                )
-                restarted: list[str] = []
-                restart_errors: list[dict[str, str]] = []
-                if changed:
-                    if upgrade:
-                        restarted, restart_errors = self._restart_plugin_services(
-                            rec["id"]
+                if upgrade:
+                    info = mkt.plugin_update_target_info(
+                        store,
+                        rest[0],
+                        marketplace=body.get("marketplace"),
+                        upgrade=True,
+                        expected_digest=expected_digest,
+                        expected_marketplace=expected_marketplace,
+                        expected_source=expected_source,
+                        expected_official=expected_official,
+                        expected_trusted=expected_trusted,
+                        expected_current_digest=expected_current_digest,
+                        expected_current_version=expected_current_version,
+                        expected_current_marketplace=expected_current_marketplace,
+                        expected_current_source=expected_current_source,
+                    )
+                    target = info["target"]
+                    if not target["trusted"] and not trust:
+                        raise RunnerError(
+                            f"Plugin '{rest[0]}' comes from untrusted marketplace "
+                            f"'{target['marketplace']}' and executes third-party code. Confirm "
+                            "trust (--trust / UI confirmation) to install."
                         )
-                        error_text = "; ".join(
-                            f"{item['id']}: {item['error']}"
-                            for item in restart_errors
+                    if info["up_to_date"]:
+                        mkt.clear_pending_update(store, rest[0])
+                        public = {
+                            k: v
+                            for k, v in mkt.get_installed_plugin(store, rest[0]).items()
+                            if k not in ("path", "absolute_path")
+                        }
+                        self._send(
+                            200,
+                            {
+                                "plugin": public,
+                                "changed": False,
+                                "staged": None,
+                                "restarted": [],
+                                "restart_errors": [],
+                            },
                         )
-                        mkt.finalize_plugin_activation(
-                            store,
-                            rec["id"],
-                            error=error_text or None,
-                            expected_digest=str(rec.get("digest") or ""),
-                            expected_path=str(rec.get("path") or ""),
+                        return
+                    report = compatibility.preflight_update(store, info)
+                    if report["status"] == "blocked":
+                        raise RunnerError(
+                            report["errors"][0]
+                            if report["errors"]
+                            else "Plugin compatibility check failed."
                         )
-                    else:
+                    if report["status"] in ("needs_manifest", "needs_scopes"):
+                        pending = mkt.stage_pending_update(store, rest[0], info, report)
+                        public = {
+                            k: v
+                            for k, v in mkt.get_installed_plugin(store, rest[0]).items()
+                            if k not in ("path", "absolute_path")
+                        }
+                        self._send(
+                            200,
+                            {
+                                "plugin": public,
+                                "changed": False,
+                                "staged": pending,
+                                "restarted": [],
+                                "restart_errors": [],
+                            },
+                        )
+                        return
+                    current = info.get("current") or {}
+                    rec, changed = mkt.install_plugin_with_result(
+                        store,
+                        rest[0],
+                        marketplace=body.get("marketplace"),
+                        trust_external=trust,
+                        upgrade=True,
+                        expected_digest=target["digest"],
+                        expected_marketplace=target["marketplace"],
+                        expected_source=target["marketplace_source"],
+                        expected_official=target["official"],
+                        expected_trusted=target["trusted"],
+                        expected_current_digest=str(current.get("digest") or ""),
+                        expected_current_version=str(current.get("version") or ""),
+                        expected_current_marketplace=str(
+                            current.get("marketplace") or ""
+                        ),
+                        expected_current_source=str(
+                            current.get("marketplace_source") or ""
+                        ),
+                    )
+                    restarted, restart_errors = self._restart_plugin_services(rec["id"])
+                    error_text = "; ".join(
+                        f"{item['id']}: {item['error']}" for item in restart_errors
+                    )
+                    mkt.finalize_plugin_activation(
+                        store,
+                        rec["id"],
+                        error=error_text or None,
+                        expected_digest=str(rec.get("digest") or ""),
+                        expected_path=str(rec.get("path") or ""),
+                        compatibility=report,
+                    )
+                else:
+                    rec, changed = mkt.install_plugin_with_result(
+                        store,
+                        rest[0],
+                        marketplace=body.get("marketplace"),
+                        trust_external=trust,
+                        upgrade=False,
+                        expected_digest=expected_digest,
+                        expected_marketplace=expected_marketplace,
+                        expected_source=expected_source,
+                        expected_official=expected_official,
+                        expected_trusted=expected_trusted,
+                        expected_current_digest=expected_current_digest,
+                        expected_current_version=expected_current_version,
+                        expected_current_marketplace=expected_current_marketplace,
+                        expected_current_source=expected_current_source,
+                    )
+                    restarted = []
+                    restart_errors = []
+                    if changed:
                         mkt.finalize_plugin_activation(
                             store,
                             rec["id"],
@@ -651,6 +758,7 @@ class _Handler(BaseHTTPRequestHandler):
                 {
                     "plugin": public,
                     "changed": changed,
+                    "staged": None,
                     "restarted": restarted,
                     "restart_errors": restart_errors,
                 },
@@ -659,6 +767,16 @@ class _Handler(BaseHTTPRequestHandler):
         if len(rest) == 2 and method == "POST" and rest[1] == "rollback":
             body = self._read_json()
             with self.daemon.lifecycle_lock:
+                info = mkt.rollback_target_info(store, rest[0], to=body.get("to"))
+                report = compatibility.preflight_update(
+                    store, info, check_manifest=False
+                )
+                if report["status"] == "blocked":
+                    raise RunnerError(
+                        report["errors"][0]
+                        if report["errors"]
+                        else "Plugin compatibility check failed."
+                    )
                 rec = mkt.rollback_plugin(store, rest[0], to=body.get("to"))
                 restarted, restart_errors = self._restart_plugin_services(rec["id"])
                 error_text = "; ".join(
@@ -670,6 +788,7 @@ class _Handler(BaseHTTPRequestHandler):
                     error=error_text or None,
                     expected_digest=str(rec.get("digest") or ""),
                     expected_path=str(rec.get("path") or ""),
+                    compatibility=report,
                 )
                 public = {
                     k: v

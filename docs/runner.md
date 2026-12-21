@@ -10,8 +10,9 @@ never import or spawn it, and every extension still works standalone with `chava
 - Official marketplace (`https://github.com/shantanugoel/chavanni-extensions.git`) plus custom local/Git marketplaces.
 - Multiple independent extensions (runner instances) of the same plugin, each with its own URL, extension ID,
   token, scopes, settings and local secrets.
-- Immutable plugin snapshots with update previews, retained previous snapshots/rollback, supervised service
-  processes with crash backoff, one-shot tool runs and bounded redacted logs.
+- Immutable plugin snapshots with update previews, compatibility preflight, staged Chavanni manifest/scope
+  updates, retained previous snapshots/rollback, supervised service processes with crash backoff, one-shot
+  tool runs and bounded redacted logs.
 - Extension-owned automatic schedules (`auto_check_minutes`, default `0` off).
 
 **Settings → Connections** remains authoritative for scopes, trust, settings, PAN limits, actions and
@@ -61,10 +62,15 @@ Chavanni with its own ID and token; the API and CLI still call these records `in
    owns the loop; the runner only supervises the process.
 4. **Plugins** manages snapshots separately: installed plugins (with **Set up extension**, **Preview update**,
    **Uninstall** and “Used by N extensions”), available plugins and counts. **Preview update** shows version,
-   source/trust changes, runtime metadata changes and running service instances that will restart before you
-   confirm. **Snapshots & rollback** lists retained versions; rolling back switches the local snapshot and
-   restarts running services. **Edit** on an extension keeps the same connection-first ordering: URL,
-   manifest/copy, extension ID, token status/replace, then settings.
+   source/trust changes, manifest/`requires` changes, compatibility with each connected Chavanni and running
+   service instances that will restart before you confirm. Updates whose Chavanni connection manifest or newly
+   requested scopes are not ready are **staged** instead of activated: the card lists affected connections with
+   **Copy manifest** and **Open Chavanni Connections** links, and **Check & activate** retries after you update
+   the manifest or approve scopes. Compatibility-blocked updates (missing contract/feature) are rejected;
+   unreachable Chavanni or old cores warn and are recorded as **compatibility unverified** rather than blocking
+   rollback. **Snapshots & rollback** lists retained versions; rolling back checks compatibility and digest
+   integrity, switches the local snapshot and restarts running services. **Edit** on an extension keeps the same
+   connection-first ordering: URL, manifest/copy, extension ID, token status/replace, then settings.
 
 ## Service vs tool plugins
 
@@ -112,22 +118,27 @@ chavanni-runner instance start converters --arg groww --arg groww_stocks_pnl_rep
 ```
 
 External/untrusted plugins require `--trust` on install/upgrade. `plugin upgrade --dry-run` prints the update
-preview without switching snapshots. The runner keeps the active snapshot plus two previous snapshots per
-plugin; successful activation prunes older ones, while a failed service restart keeps all snapshots and marks
-the active snapshot failed so you can inspect logs and roll back. Rollback verifies the retained snapshot digest
-and refuses tampered content. A plugin's service/tool mode cannot change while extensions use it; remove them
-first. An update preview is bound to the previewed digest/source, so if the marketplace changes before
-confirmation, review again. `plugin install`/`upgrade`/`rollback` exits non-zero if a running service failed to
-restart. `plugin rollback` defaults to the previous snapshot or accepts `--to <version|digest>`. Uninstalling
-removes the active and retained snapshots. Marketplace refresh is catalogue-only; plugin code changes only on
-explicit install/upgrade/rollback.
+preview (including compatibility) without switching snapshots. During `plugin upgrade`, missing contracts or
+required Chavanni feature tokens block activation; a mismatched connection manifest or pending new scopes prints
+the connections to fix and leaves the update staged, so rerun `plugin upgrade <id>` after updating the manifest
+or approving scopes in Chavanni Connections. Unreachable/old Chavanni warns and marks the activation
+`compatibility unverified`. The runner keeps the active snapshot plus two previous snapshots per plugin;
+successful activation prunes older ones, while a failed service restart keeps all snapshots and marks the active
+snapshot failed so you can inspect logs and roll back. Rollback verifies the retained snapshot digest, refuses
+tampered content, and runs the same contract/feature preflight (missing features block; unreachable warns).
+A plugin's service/tool mode cannot change while extensions use it; remove them first. An update preview is bound
+to the previewed digest/source, so if the marketplace changes before confirmation, review again.
+`plugin install`/`upgrade`/`rollback` exits non-zero if a running service failed to restart. `plugin rollback`
+defaults to the previous snapshot or accepts `--to <version|digest>`. Uninstalling removes the active and
+retained snapshots. Marketplace refresh is catalogue-only; plugin code changes only on explicit
+install/upgrade/rollback.
 
 ## Files, logs and security
 
 Runner home default `~/.config/chavanni-runner` (0700 dirs, 0600 files):
 
-- `state.json` — official/custom marketplaces, installed snapshots with retained history, instances and
-  desired state
+- `state.json` — official/custom marketplaces, installed snapshots with retained history, instances, desired
+  state and any staged plugin updates
 - `api_token` — local runner API token
 - `instances/<id>.env.json` — that instance's Chavanni token and declared secret env values
 - `logs/<id>.log` + `.log.1` — redacted, bounded logs (512 KB rotation)

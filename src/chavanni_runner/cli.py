@@ -236,6 +236,15 @@ def _print_preview(data: dict[str, Any]) -> None:
             print(f"    schema: {rdiff['schema'].get('from')} -> {rdiff['schema'].get('to')}")
         if rdiff.get("other_changed"):
             print(f"    other fields changed: {', '.join(rdiff['other_changed'])}")
+    comp = data.get("compatibility") or {}
+    if comp:
+        status = str(comp.get("status") or "")
+        if status and status != "ok":
+            print(f"  Compatibility: {status}")
+        for err in comp.get("errors") or []:
+            print(f"    blocked: {err}")
+        for warning in comp.get("warnings") or []:
+            print(f"    warning: {warning}")
     if data.get("restart_required"):
         print(
             "  Restart affected running service instances: "
@@ -290,6 +299,14 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
             )
             if item.get("mode") == "tool" and item.get("usage"):
                 print(f"    usage: {item['usage']}")
+        for item in data.get("installed", []):
+            pending = item.get("pending_update")
+            if pending:
+                target = pending.get("target") or {}
+                print(
+                    f"    staged update: {item['id']} v{target.get('version')} "
+                    f"({pending.get('reason')})"
+                )
         return 0
     if args.action in ("install", "upgrade"):
         if getattr(args, "dry_run", False):
@@ -302,6 +319,33 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
         if args.marketplace:
             body["marketplace"] = args.marketplace
         data = _request(args, "POST", f"/api/plugins/{args.id}/{args.action}", body)
+        staged = data.get("staged")
+        if staged:
+            target = staged.get("target") or {}
+            comp = staged.get("compatibility") or {}
+            print(
+                f"Update staged for plugin {data['plugin']['id']}: v{target.get('version')} "
+                f"({staged.get('reason')}). Current active snapshot stays v{data['plugin']['version']}."
+            )
+            if staged.get("reason") == "needs_manifest":
+                for item in comp.get("needs_manifest") or []:
+                    print(
+                        f"  Update the connection manifest in Chavanni Settings → Connections "
+                        f"for {item.get('name') or item.get('id')} ({item.get('url')})."
+                    )
+                print(
+                    "  Use `chavanni-runner plugin manifest "
+                    f"{data['plugin']['id']}` for the new manifest, then rerun this command "
+                    "or click Check & activate in the runner UI."
+                )
+            else:
+                for item in comp.get("needs_scopes") or []:
+                    print(
+                        f"  Approve new scope(s) {', '.join(item.get('pending_scopes') or [])} "
+                        f"for {item.get('name') or item.get('id')} at {item.get('url')}."
+                    )
+                print("  Then rerun this command or click Check & activate in the runner UI.")
+            return 0
         verb = "Upgraded" if args.action == "upgrade" else "Installed"
         print(f"{verb} plugin {data['plugin']['id']} ({data['plugin']['version']}).")
         if data.get("restarted"):

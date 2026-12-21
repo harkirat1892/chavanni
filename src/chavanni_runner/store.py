@@ -112,6 +112,7 @@ class RunnerStore:
             "marketplaces": [],
             "plugins": {},
             "instances": [],
+            "pending_updates": {},
         }
 
     def load(self) -> dict[str, Any]:
@@ -209,6 +210,15 @@ class RunnerStore:
                 source = sources.get(str(entry.get("marketplace") or ""))
                 if source:
                     entry["marketplace_source"] = source
+        raw_pending = data.get("pending_updates", {})
+        if not isinstance(raw_pending, dict) or any(
+            not isinstance(key, str) or not isinstance(value, dict)
+            for key, value in raw_pending.items()
+        ):
+            raise RunnerError("Runner state pending_updates must be an object of records.")
+        state["pending_updates"] = {
+            key: dict(value) for key, value in raw_pending.items()
+        }
         for rec in state["instances"]:
             if not isinstance(rec.get("id"), str) or not isinstance(rec.get("plugin_id"), str):
                 raise RunnerError("Runner state has a malformed instance record.")

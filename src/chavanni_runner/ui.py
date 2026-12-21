@@ -133,6 +133,7 @@ nav#tabs { display: grid; gap: 4px; }
 .error-banner { background: var(--cv-error-soft); color: var(--cv-error); border: 1px solid var(--cv-error); padding: 9px 11px; border-radius: var(--cv-radius); margin-bottom: 12px; white-space: pre-wrap; }
 .callout { background: var(--cv-surface-sunken); border: 1px solid var(--cv-rule); border-left: 3px solid var(--cv-gold); border-radius: var(--cv-radius); padding: 9px 11px; margin: 8px 0 12px; font-size: 12.5px; }
 .callout.warn { border-left-color: var(--cv-warning); }
+.callout.err { border-left-color: var(--cv-loss); color: var(--cv-loss); }
 .connection-readonly { margin-top: 8px; }
 .connection-readonly dl { display: grid; grid-template-columns: minmax(120px, auto) minmax(0, 1fr); gap: 6px 12px; margin: 6px 0 10px; font-size: 12.5px; }
 .connection-readonly dt { font-family: var(--cv-font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--cv-ink-muted); }
@@ -396,6 +397,8 @@ summary { cursor: pointer; font-weight: 600; }
       history: (inst && inst.history) || [],
       activation_status: inst && inst.activation_status,
       activation_error: inst && inst.activation_error,
+      pending_update: inst && inst.pending_update,
+      compatibility: inst && inst.compatibility,
       used_by: state.instances.filter((x) => x.plugin_id === id).length,
     };
   }
@@ -789,23 +792,65 @@ summary { cursor: pointer; font-weight: 600; }
       if (p.restart_required) {
         body += '<p class="muted">Running service instances will restart: ' + esc((p.affected_instances || []).join(", ")) + '.</p>';
       }
+      const comp = p.compatibility || {};
+      if (comp.status && comp.status !== "ok" && comp.status !== "not_applicable") {
+        const compLines = [
+          ...(comp.errors || []).map((x) => '<div class="callout err">' + esc(x) + '</div>'),
+          ...(comp.warnings || []).map((x) => '<div class="callout warn">' + esc(x) + '</div>'),
+        ];
+        if (comp.status === "needs_manifest") {
+          compLines.unshift('<div class="callout warn">Chavanni connection manifest differs; applying will stage this update until you update the manifest in Chavanni Settings → Connections.</div>');
+        } else if (comp.status === "needs_scopes") {
+          compLines.unshift('<div class="callout warn">New scopes need approval; applying will stage this update until you approve them in Chavanni Settings → Connections.</div>');
+        }
+        body += compLines.join("");
+      }
       if (p.blocked_reason) body += '<div class="callout warn">' + esc(p.blocked_reason) + '</div>';
       if (p.source_changed) body += '<div class="callout warn">Plugin source changed from <code>' + esc(current.marketplace || "") + '</code>' + (current.marketplace_source ? ' (<code>' + esc(current.marketplace_source) + '</code>)' : '') + ' to <code>' + esc(target.marketplace || "") + '</code> (<code>' + esc(target.marketplace_source || "local") + '</code>).</div>';
       if (p.trust_downgrade) body += '<div class="callout warn">This update lowers trust (the new snapshot is not trusted first-party code). Confirm trust to continue.</div>';
       else if (p.trust_required) body += '<div class="callout warn">This plugin comes from an untrusted marketplace and executes third-party code.</div>';
     }
-    const blocked = Boolean(p.up_to_date || p.blocked_reason);
+    const blocked = Boolean(p.up_to_date || p.blocked_reason || (p.compatibility && p.compatibility.status === "blocked"));
     const actions = '<button type="button" class="primary" data-action="confirm-upgrade-plugin" data-id="' + esc(p.plugin_id) + '" data-trust="' + (p.trust_required ? "1" : "0") + '"' + (blocked ? ' disabled' : '') + '>Install update</button>' +
       '<button type="button" data-action="cancel-update-preview">Cancel</button>';
     return '<section class="card preview-card"><div class="row"><div><h3>Update preview · ' + esc(target.name || p.plugin_id) + '</h3>' +
       '<div class="muted">' + versionLabel(current.version) + ' → ' + versionLabel(target.version) + ' · ' + esc(target.marketplace || "") + '</div></div></div>' +
       body + '<div class="form-actions">' + actions + '</div></section>';
   }
+  function renderPendingUpdate(p) {
+    const pending = p.pending_update;
+    if (!pending) return "";
+    const target = pending.target || {};
+    const comp = pending.compatibility || {};
+    const items = pending.reason === "needs_manifest" ? (comp.needs_manifest || []) : (comp.needs_scopes || []);
+    const rows = items.map((item) => {
+      const url = item.url || "";
+      const connUrl = chavanniConnectionsUrl(url);
+      let detail = "";
+      if (pending.reason === "needs_manifest") {
+        detail = "Update the connection manifest for this extension in Chavanni Settings → Connections.";
+      } else {
+        detail = "Approve new scope" + ((item.pending_scopes || []).length === 1 ? "" : "s") + ": " + esc((item.pending_scopes || []).join(", ")) + ".";
+      }
+      return '<li>' + esc(item.name || item.id || "extension") + ' · ' + esc(url) + '<br>' + detail +
+        (connUrl ? ' <a href="' + esc(connUrl) + '" target="_blank" rel="noopener noreferrer">Open Chavanni Connections</a>' : '') +
+        '</li>';
+    }).join("");
+    const guidance = pending.reason === "needs_manifest"
+      ? 'Copy the new manifest into each listed connection, then click Check & activate.'
+      : 'Approve the new scopes for each listed extension, then click Check & activate.';
+    return '<div class="callout warn pending-update"><div class="row"><div><strong>Update staged: v' + esc(target.version || "") + ' — ' +
+      esc(pending.reason === "needs_manifest" ? "needs Chavanni manifest update" : "needs scope approval") + '</strong>' +
+      '<div class="muted">Current snapshot v' + esc(p.version || "") + ' remains active. ' + esc(guidance) + '</div>' +
+      (rows ? '<ul class="diff-list">' + rows + '</ul>' : '') +
+      '</div><div class="pill-row"><button type="button" data-action="copy-pending-manifest" data-id="' + esc(p.id) + '">Copy manifest</button></div></div></div>';
+  }
   function renderPluginHistory(p) {
     const history = p.history || [];
     if (!history.length) return "";
     const rows = history.map((entry) => {
-      const status = entry.activation_status === "failed" ? '<span class="badge err">failed</span>' : '';
+      const status = (entry.activation_status === "failed" ? '<span class="badge err">failed</span>' : '') +
+        (entry.compatibility && entry.compatibility.status === "unverified" ? ' <span class="badge warn">unverified</span>' : '');
       const source = entry.marketplace_source ? ' · ' + entry.marketplace_source : '';
       return '<li class="history-row"><div class="meta"><span class="mono">v' + esc(entry.version) + '</span> <span class="muted">' + esc(entry.marketplace || '') + esc(source) + '</span> ' + status +
         '<div class="muted">' + esc(entry.activated_at || entry.installed_at || '') + (entry.activation_error ? ' · ' + esc(entry.activation_error) : '') + '</div></div>' +
@@ -822,11 +867,17 @@ summary { cursor: pointer; font-weight: 600; }
     marks.push('<span class="badge">' + esc(p.mode) + '</span>');
     if (p.installed && p.upgrade_available) marks.push('<span class="badge warn">v' + esc(p.available_version) + ' available</span>');
     if (installedGroup && p.activation_status === "failed") marks.push('<span class="badge err">activation failed</span>');
+    if (installedGroup && p.compatibility && p.compatibility.status === "unverified") marks.push('<span class="badge warn">compatibility unverified</span>');
     let actions = "";
     if (!installedGroup) {
       actions = '<button type="button" class="primary" data-action="install-plugin" data-id="' + esc(p.id) + '" data-trust="' + (p.trusted ? "0" : "1") + '">Install</button>';
     } else {
-      actions = '<button type="button" class="primary" data-action="setup-plugin" data-id="' + esc(p.id) + '">Set up extension</button>';
+      if (p.pending_update) {
+        actions = '<button type="button" class="primary" data-action="check-activate-plugin" data-id="' + esc(p.id) + '">Check &amp; activate</button>';
+        actions += '<button type="button" data-action="setup-plugin" data-id="' + esc(p.id) + '">Set up extension</button>';
+      } else {
+        actions = '<button type="button" class="primary" data-action="setup-plugin" data-id="' + esc(p.id) + '">Set up extension</button>';
+      }
       if (p.upgrade_available) actions += '<button type="button" data-action="preview-plugin-upgrade" data-id="' + esc(p.id) + '">Preview update</button>';
       actions += '<button type="button" class="danger" data-action="uninstall-plugin" data-id="' + esc(p.id) + '">Uninstall</button>';
     }
@@ -837,6 +888,7 @@ summary { cursor: pointer; font-weight: 600; }
       (installedGroup && p.used_by ? '<div class="muted">Used by ' + p.used_by + ' extension' + (p.used_by === 1 ? '' : 's') + '</div>' : '') +
       (p.usage ? '<div class="muted">usage: <code>' + esc(p.usage) + '</code></div>' : '') +
       (installedGroup && p.activation_status === "failed" && p.activation_error ? '<div class="callout warn">Last activation failed: ' + esc(p.activation_error) + '</div>' : '') +
+      (installedGroup ? renderPendingUpdate(p) : '') +
       (installedGroup ? renderPluginHistory(p) : '') +
       '</div><div class="pill-row">' + actions + '</div></div></article>';
   }
@@ -1198,7 +1250,7 @@ summary { cursor: pointer; font-weight: 600; }
       await run(async () => {
         const current = preview.current || {};
         const body = {
-          trust: trust, upgrade: true,
+          trust: trust, upgrade: true, marketplace: target.marketplace,
           expected_digest: target.digest, expected_marketplace: target.marketplace,
           expected_source: target.marketplace_source || "",
           expected_official: Boolean(target.official), expected_trusted: Boolean(target.trusted),
@@ -1212,9 +1264,60 @@ summary { cursor: pointer; font-weight: 600; }
         await refreshCore();
         if (res.restart_errors && res.restart_errors.length) {
           state.error = "Plugin updated, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ") + " Check logs or use Snapshots & rollback.";
+        } else if (res.staged) {
+          setNotice("Update staged to v" + (res.staged.target && res.staged.target.version ? res.staged.target.version : "") + "; follow the Chavanni connection steps in Plugins, then click Check & activate.");
         } else if (res.changed === false) {
           setNotice("Plugin is already at this snapshot; no changes made.");
         } else setNotice("Plugin upgraded to v" + (res.plugin && res.plugin.version ? res.plugin.version : "") + ".");
+        render();
+        renderError();
+      });
+      return;
+    }
+    if (action === "copy-pending-manifest") {
+      const inst = installedRecord(id);
+      const text = inst && inst.pending_update ? inst.pending_update.target_manifest_toml : "";
+      if (!text) { setNotice("No staged manifest available to copy."); return; }
+      try {
+        await navigator.clipboard.writeText(text);
+        flashButton(el, "Copied");
+        setNotice("Staged manifest copied.");
+      } catch (_) {
+        flashButton(el, "Copy failed");
+        setNotice("Could not copy automatically; copy the manifest from the marketplace or CLI.");
+      }
+      return;
+    }
+    if (action === "check-activate-plugin") {
+      const p = mergedPlugin(id);
+      const pending = p && p.pending_update;
+      if (!pending) return;
+      const target = pending.target || {};
+      const current = pending.current || {};
+      const trust = !target.trusted;
+      if (trust && !window.confirm("This update comes from an untrusted marketplace and will execute code on this machine. Continue?")) return;
+      await run(async () => {
+        const res = await api("/api/plugins/" + encodeURIComponent(id) + "/upgrade", {
+          method: "POST",
+          body: {
+            trust: trust, upgrade: true, marketplace: target.marketplace,
+            expected_digest: target.digest, expected_marketplace: target.marketplace,
+            expected_source: target.marketplace_source || "",
+            expected_official: Boolean(target.official), expected_trusted: Boolean(target.trusted),
+            expected_current_digest: current.digest || "",
+            expected_current_version: current.version || "",
+            expected_current_marketplace: current.marketplace || "",
+            expected_current_source: current.marketplace_source || "",
+          },
+        });
+        await refreshCore();
+        if (res.restart_errors && res.restart_errors.length) {
+          state.error = "Plugin updated, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ") + " Check logs or use Snapshots & rollback.";
+        } else if (res.staged) {
+          setNotice("Update is still staged; complete the Chavanni connection steps and try again.");
+        } else {
+          setNotice("Plugin upgraded to v" + (res.plugin && res.plugin.version ? res.plugin.version : "") + ".");
+        }
         render();
         renderError();
       });
