@@ -134,12 +134,11 @@ Open the printed authorized loopback URL (`http://127.0.0.1:4310/#token=...`). T
 official first-party marketplace (`https://github.com/shantanugoel/chavanni-extensions.git`) and fetches it in
 the background; if it is **pending** or errors, use **Marketplaces → Refresh**.
 
-1. Install a plugin under **Plugins**.
-2. In Chavanni **Settings → Connections**, add the plugin manifest (use **Copy manifest** in the runner's Add
-   instance wizard, or `chavanni-runner plugin manifest <id>`) and approve scopes.
-3. In the runner create an instance with Chavanni URL, extension ID, token and any declared secret environment
-   variables, then start it.
-4. `auto_check_minutes` defaults to `0` (off); enable per instance in Connections.
+1. In the runner open **Extensions → Add extension**.
+2. **Step 1:** choose a plugin; the runner installs its snapshot if needed (untrusted marketplace plugins require a trust checkbox).
+3. **Step 2:** open Chavanni **Settings → Connections** from the link, paste the displayed manifest into **Add an extension or script**, approve scopes, click **Copy runner setup**, and paste it into **Paste setup from Chavanni** (or enter extension ID and token manually).
+4. **Step 3:** name the extension, enter any declared secret environment variables/working folder, and save/start.
+5. `auto_check_minutes` defaults to `0` (off); enable per extension in Connections.
 
 Docker runner (separate Compose file; default web stack is unchanged and host networking keeps the runner
 loopback-only):

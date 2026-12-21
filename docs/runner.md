@@ -8,8 +8,8 @@ never import or spawn it, and every extension still works standalone with `chava
 
 - Loopback-only local UI at `http://127.0.0.1:4310` with token login.
 - Official marketplace (`https://github.com/shantanugoel/chavanni-extensions.git`) plus custom local/Git marketplaces.
-- Multiple independent instances of the same extension, each with its own URL, extension ID, token, scopes,
-  settings and local secrets.
+- Multiple independent extensions (runner instances) of the same plugin, each with its own URL, extension ID,
+  token, scopes, settings and local secrets.
 - Immutable plugin snapshots, supervised service processes with crash backoff, one-shot tool runs and bounded
   redacted logs.
 - Extension-owned automatic schedules (`auto_check_minutes`, default `0` off).
@@ -37,18 +37,29 @@ not expose it through a network proxy.
 
 ## First setup
 
-1. Start the runner and open the authorized URL.
-2. **Marketplaces:** the official first-party marketplace is registered locally and fetched in the background.
-   Wait for `ready`; if `pending`/`error`, click **Refresh**. Official plugins need no extra trust step;
-   custom/untrusted marketplaces require explicit trust confirmation.
-3. **Plugins:** install a plugin. Its snapshot is copied privately; installation never runs pip.
-4. **Chavanni Connections:** use **Copy manifest** in the runner's Add instance wizard (or `chavanni-runner
-   plugin manifest <id>`), add the connection, approve scopes, copy the extension ID and one-time token.
-5. **Instances → Add instance:** choose the installed plugin, enter name, Chavanni URL
-   (`http://127.0.0.1:8765` by default), extension ID, token and any declared secret env variables.
-   Save/start.
-6. Optional automatic checks: set `auto_check_minutes` in **Connections** per instance. The extension owns the
-   loop; the runner only supervises the process.
+The UI tabs are **Extensions**, **Plugins** and **Marketplaces**. An *extension* is an installed plugin connected to
+Chavanni with its own ID and token; the API and CLI still call these records `instances`.
+
+1. Start the runner and open the authorized URL. **Extensions** is the primary tab.
+2. Click **Add extension** and follow the 3-step wizard:
+   - **Step 1 · Choose plugin:** pick any available or installed plugin. Choosing an uninstalled official plugin
+     installs its private snapshot when you click **Install & continue**. Untrusted/custom plugins show an
+     in-wizard trust checkbox first. If the official marketplace is pending/error, use the inline **Refresh
+     marketplace** button.
+   - **Step 2 · Connect to Chavanni:** enter the Chavanni URL (default `http://127.0.0.1:8765`; the link opens
+     **Settings → Connections**). Copy the manifest into **Add an extension or script** and approve scopes, then
+     either paste Chavanni's **Copy runner setup** output into **Paste setup from Chavanni** (it fills URL,
+     extension ID and token without exposing the token in the page) or enter extension ID and one-time token
+     manually. For another copy of an already-connected plugin, use **Add instance** on its existing Chavanni
+     Connections entry and paste its setup.
+   - **Step 3 · Configure & start:** name the extension, enter any declared secret env variables (and a working
+     folder for tools), then **Create extension** / **Create & start**. Service extensions can start immediately;
+     tools run on demand from their card.
+3. Optional automatic checks: set `auto_check_minutes` in **Chavanni → Connections** per extension. The extension
+   owns the loop; the runner only supervises the process.
+4. **Plugins** manages the catalogue separately: installed snapshots (with **Set up extension**, **Upgrade**,
+   **Uninstall** and “Used by N extensions”), available plugins and counts. **Edit** on an extension keeps the
+   same connection-first ordering: URL, manifest/copy, extension ID, token status/replace, then settings.
 
 ## Service vs tool plugins
 
@@ -109,8 +120,8 @@ Runner home default `~/.config/chavanni-runner` (0700 dirs, 0600 files):
 
 Secrets are never returned by the API; UI secret fields start blank and edit shows whether a value is set.
 Logs redact the instance token and declared secret values but can still contain plugin output—treat the runner
-home as private. Core backups do not include it. Uninstalling a plugin requires removing its instances first;
-removing an instance deletes its secret file and logs.
+home as private. Core backups do not include it. Uninstalling a plugin requires removing its extensions first;
+removing an extension deletes its secret file and logs.
 
 If you used a pre-release bundled marketplace, old plugin records may invoke removed global console commands;
 upgrade or reinstall those plugins explicitly to switch to snapshot-local launchers. Starting a legacy

@@ -577,25 +577,31 @@ def test_local_ui_shell_has_nonce_csp_no_token_and_host_guard(tmp_path: Path):
             assert match and "frame-ancestors 'none'" in csp and "default-src 'none'" in csp
             assert '__NONCE__' not in r.text and match.group(1) in r.text
             assert server.token not in r.text
-            assert "Chavanni Runner" in r.text and "Add instance" in r.text
+            assert "Chavanni Runner" in r.text and "Add extension" in r.text
+            assert "Paste setup from Chavanni" in r.text and "Extensions" in r.text
+            assert "Set up extension" in r.text and "I trust " in r.text
+            assert "aria-current" in r.text and "wizard-step" in r.text
             assert "style=" not in r.text and "[hidden]" in r.text
             for css_class in (
-                "row-start",
+                "nav-item",
                 "login-card",
-                "mt4",
-                "mt6",
-                "mt10",
-                "mb10",
-                "check-row",
+                "plugin-option",
+                "step-title",
+                "manifest-box",
+                "empty-state",
                 "edit-card",
             ):
                 assert "." + css_class in r.text
             assert "Run arguments" in r.text or "Run arguments for" in r.text
             assert "data-run-args-id" in r.text and "state.runArgs" in r.text
             assert "inst.env_set" in r.text and "inst.manifest_toml" in r.text
-            assert "esc(draft.token)" not in r.text
-            assert "state.addDraft.token = \"\"" in r.text
-            assert 'activeEl.tagName' in r.text and 'state.showAdd || state.editingId !== null' in r.text
+            assert "esc(d.token)" not in r.text and "esc(draft.token)" not in r.text
+            assert "state.wizard" in r.text and "state.editingId !== null" in r.text
+            assert "localStorage" not in r.text
+            assert "<script src" not in r.text and "<link" not in r.text
+            assert "@import" not in r.text and "url(http" not in r.text
+            assert "onclick=" not in r.text and "onchange=" not in r.text
+            assert 'activeEl.tagName' in r.text and 'state.busy || state.wizard' in r.text
             bad = client.get("/", headers={"Host": "evil.test"})
             assert bad.status_code == 400
             assert server.token not in bad.text
@@ -1012,3 +1018,29 @@ def test_stop_cancels_inflight_official_git_clone_and_cleans_staging(tmp_path: P
     assert not thread.is_alive()
     leftovers = list((store.home / "marketplaces").glob(".official-*"))
     assert leftovers == []
+
+
+def test_runner_ui_reuses_chavanni_design_tokens():
+    from chavanni_runner.ui import UI_HTML
+
+    theme = (Path(__file__).resolve().parents[1] / "frontend/src/styles/theme.css").read_text()
+    for token, value in (
+        ("--cv-surface", "#f3ead8"),
+        ("--cv-rail", "#efe4cf"),
+        ("--cv-surface-raised", "#f8f2e4"),
+        ("--cv-ink", "#1b2748"),
+        ("--cv-rule", "#d3c3a5"),
+        ("--cv-accent", "#a83424"),
+        ("--cv-gain", "#1f5d43"),
+    ):
+        assert f"{token}: {value}" in theme
+        assert f"{token}: {value}" in UI_HTML
+    for text in (
+        '"Inter", system-ui',
+        '"Source Serif 4", "Iowan Old Style", Georgia, serif',
+        '"IBM Plex Mono", ui-monospace',
+        "--cv-radius: 2px",
+    ):
+        assert text in UI_HTML
+    assert "box-shadow" not in UI_HTML.split("</style>", 1)[0]
+    assert "@import" not in UI_HTML
