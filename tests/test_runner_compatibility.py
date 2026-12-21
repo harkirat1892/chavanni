@@ -392,3 +392,25 @@ def test_rollback_blocks_missing_feature_and_allows_unreachable(tmp_path: Path) 
             assert rolled.json()["plugin"]["compatibility"]["status"] == "unverified"
     finally:
         server.stop()
+
+
+def test_cli_prints_compatibility_warnings_before_restart_error(monkeypatch, capsys) -> None:
+    payload = {
+        "plugin": {
+            "id": "demo-ext",
+            "version": "0.2.0",
+            "compatibility": {
+                "status": "unverified",
+                "warnings": ["connection refused"],
+            },
+        },
+        "restart_errors": [{"id": "demo-1", "error": "restart failed"}],
+    }
+    monkeypatch.setattr(cli, "_request", lambda *args, **kwargs: payload)
+    for command in (["plugin", "upgrade", "demo-ext", "--trust"], ["plugin", "rollback", "demo-ext"]):
+        capsys.readouterr()
+        assert cli.main(["--home", "/tmp/ignored", "--port", "4310", *command]) == 1
+        captured = capsys.readouterr()
+        assert "Compatibility: unverified" in captured.out
+        assert "Warning: connection refused" in captured.out
+        assert "Restart failed" in captured.err

@@ -368,6 +368,7 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
         print(f"{verb} plugin {data['plugin']['id']} ({data['plugin']['version']}).")
         if data.get("restarted"):
             print("Restarted: " + ", ".join(data["restarted"]))
+        _print_compatibility(data.get("plugin") or {})
         errors = data.get("restart_errors") or []
         if errors:
             for item in errors:
@@ -379,7 +380,6 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
                 "Plugin updated, but one or more running instances could not restart; "
                 "check their logs and restore/roll back the plugin if needed."
             )
-        _print_compatibility(data.get("plugin") or {})
         return 0
     if args.action == "rollback":
         body: dict[str, Any] = {}
@@ -389,6 +389,7 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
         print(f"Rolled back plugin {data['plugin']['id']} to {data['plugin']['version']}.")
         if data.get("restarted"):
             print("Restarted: " + ", ".join(data["restarted"]))
+        _print_compatibility(data.get("plugin") or {})
         errors = data.get("restart_errors") or []
         if errors:
             for item in errors:
@@ -400,7 +401,6 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
                 "Plugin rolled back, but one or more running instances could not restart; "
                 "check their logs and restart them."
             )
-        _print_compatibility(data.get("plugin") or {})
         return 0
     if args.action == "uninstall":
         _request(args, "DELETE", f"/api/plugins/{args.id}")
