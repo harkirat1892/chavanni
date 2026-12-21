@@ -47,6 +47,8 @@ To connect a second independent account, repeat **Add instance** with a second c
 
 Installing a plugin copies an immutable snapshot. Upgrading it replaces the snapshot and restarts running service instances; if a restart fails, the API and CLI report which instance failed. It stays failed and follows the normal restart backoff/crash-loop protection; check its logs and fix or stop it.
 
+If you used a pre-release runner where the first-party marketplace was bundled, installed plugin records may still invoke old global console scripts. Upgrade each such plugin explicitly in **Plugins** (or uninstall and reinstall it) to switch to its snapshot-local `run.py` launcher; starting a legacy instance whose command is missing reports this actionable upgrade error rather than silently running another binary.
+
 ## CLI
 
 The CLI talks to the running runner daemon through the same authenticated loopback API:

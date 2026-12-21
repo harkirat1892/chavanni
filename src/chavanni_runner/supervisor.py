@@ -6,6 +6,7 @@ import os
 import shlex
 import signal
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -370,6 +371,10 @@ class Supervisor:
             if not os.access(executable, os.X_OK):
                 raise RunnerError("Plugin relative command is not executable.")
             command[0] = str(executable)
+        if command[0] in ("python", "python3") and sys.executable:
+            # Execute Python plugins with the runner's own interpreter so its declared
+            # dependencies (httpx/openpyxl) are available even without an activated venv.
+            command[0] = sys.executable
         # Resolve plain command names via PATH; shell=False always.
         if str(plugin.get("mode")) == "tool":
             # Tool processes run in the user's working folder. Keep plugin-owned script
@@ -537,17 +542,28 @@ class Supervisor:
         if log.is_symlink():
             raise RunnerError("Refusing to write to a symbolic linked log file.")
         self._write_log(instance_id, f"[{_utc_now()}] starting {instance_id}: {command[0]}\n", secrets)
-        proc = subprocess.Popen(
-            command,
-            cwd=str(cwd),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            shell=False,
-            close_fds=True,
-            start_new_session=(os.name == "posix"),
-        )
+        try:
+            proc = subprocess.Popen(
+                command,
+                cwd=str(cwd),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                shell=False,
+                close_fds=True,
+                start_new_session=(os.name == "posix"),
+            )
+        except FileNotFoundError as exc:
+            if plugin.get("migrated_from_bundled"):
+                raise RunnerError(
+                    f"Plugin '{plugin.get('id')}' was installed by the old bundled marketplace and "
+                    f"its command '{command[0]}' is not available. Upgrade the plugin explicitly in "
+                    "Plugins (or uninstall and reinstall it) to switch to its snapshot-local launcher."
+                ) from exc
+            raise RunnerError(
+                f"Plugin command was not found: {command[0]}. Install/provision it or upgrade the plugin."
+            ) from exc
         started_at = _utc_now()
         started_mono = time.monotonic()
         reader = threading.Thread(

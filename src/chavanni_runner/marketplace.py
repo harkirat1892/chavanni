@@ -465,7 +465,7 @@ def _official_entry(store: RunnerStore, rec: dict[str, Any]) -> dict[str, Any]:
     if status == "ready":
         try:
             spec = _validate_marketplace_root(
-                store.marketplace_cache(OFFICIAL_CACHE_NAME), require_canonical_name=True
+                store.official_cache(), require_canonical_name=True
             )
         except RunnerError as exc:
             status = "error"
@@ -497,7 +497,7 @@ def _official_spec_for_state(store: RunnerStore, state: dict[str, Any]) -> dict[
         return None
     try:
         return _validate_marketplace_root(
-            store.marketplace_cache(OFFICIAL_CACHE_NAME), require_canonical_name=True
+            store.official_cache(), require_canonical_name=True
         )
     except RunnerError:
         return None
@@ -973,15 +973,67 @@ def _official_error(source: str, exc: object) -> str:
     return detail[:500]
 
 
+def _migrate_conflicting_custom_names(store: RunnerStore, state: dict[str, Any]) -> bool:
+    """Rename legacy custom marketplaces that used official-reserved names.
+
+    Older pre-release runners allowed custom names like 'chavanni-extensions' or
+    'official-chavanni-extensions'. Rename them and their installed-plugin references so
+    they stay independent custom marketplaces and can never alias the official source.
+    """
+    conflicts = {OFFICIAL_MARKETPLACE_NAME, OFFICIAL_CACHE_NAME}
+    used = {
+        str(r.get("name"))
+        for r in state.get("marketplaces", [])
+        if isinstance(r, dict)
+    }
+    changed = False
+    renames: dict[str, str] = {}
+    for rec in state.get("marketplaces", []):
+        if not isinstance(rec, dict):
+            continue
+        old = str(rec.get("name") or "")
+        if old not in conflicts:
+            continue
+        base = f"custom-{old}"[:48]
+        new = base
+        n = 2
+        while new in used or new in conflicts or new in _RESERVED_MARKETPLACE_NAMES:
+            new = f"{base}-{n}"[:56]
+            n += 1
+        old_path = store.marketplace_cache(old)
+        new_path = store.marketplace_cache(new)
+        old_root = old_path.parent
+        new_root = new_path.parent
+        if old_root.is_symlink() or new_root.is_symlink():
+            raise RunnerError("Refusing to migrate a symbolic linked marketplace cache.")
+        if old_root.is_dir():
+            new_root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if new_root.exists():
+                raise RunnerError(f"Marketplace cache already exists for '{new}'.")
+            os.replace(old_root, new_root)
+        rec["name"] = new
+        used.add(new)
+        renames[old] = new
+        changed = True
+    if renames:
+        for plugin in state.get("plugins", []):
+            if not isinstance(plugin, dict):
+                continue
+            old_market = str(plugin.get("marketplace") or "")
+            if old_market in renames:
+                plugin["marketplace"] = renames[old_market]
+    return changed
+
+
 def ensure_official_marketplace(store: RunnerStore) -> dict[str, Any]:
     """Register the configured official marketplace without touching the network."""
     source, trusted = official_marketplace_config()
     kind = _detect_source(source)
     with store._file_lock():
         state = store._load_locked()
+        changed = _migrate_conflicting_custom_names(store, state)
         rec = state.get("official_marketplace")
         now = _utc()
-        changed = False
         if not isinstance(rec, dict):
             rec = {
                 "source": source,
@@ -1014,7 +1066,7 @@ def ensure_official_marketplace(store: RunnerStore) -> dict[str, Any]:
         elif rec.get("status") == "ready":
             try:
                 _validate_marketplace_root(
-                    store.marketplace_cache(OFFICIAL_CACHE_NAME), require_canonical_name=True
+                    store.official_cache(), require_canonical_name=True
                 )
             except RunnerError as exc:
                 rec["status"] = "error"
@@ -1047,7 +1099,7 @@ def _record_official_refresh_failure(
         if keep_ready:
             try:
                 _validate_marketplace_root(
-                    store.marketplace_cache(OFFICIAL_CACHE_NAME), require_canonical_name=True
+                    store.official_cache(), require_canonical_name=True
                 )
             except RunnerError:
                 keep_ready = False
@@ -1093,7 +1145,7 @@ def refresh_official_marketplace(store: RunnerStore) -> dict[str, Any]:
                 _validate_new_marketplace_against_state(
                     store, state, OFFICIAL_MARKETPLACE_NAME, spec, replace_existing=True
                 )
-                final = store.marketplace_cache(OFFICIAL_CACHE_NAME)
+                final = store.official_cache()
                 if final.parent.is_symlink() or (store.home / "marketplaces").is_symlink():
                     raise RunnerError(
                         "Refusing to use a symbolic link in the marketplaces folder."

@@ -77,7 +77,7 @@ class RunnerStore:
         if self.home.is_symlink():
             raise RunnerError("Runner home must not be a symbolic link.")
         _ensure_private_dir(self.home)
-        for name in ("marketplaces", "plugins", "instances", "logs"):
+        for name in ("marketplaces", "official-marketplace", "plugins", "instances", "logs"):
             _ensure_private_dir(self.home / name)
         self.state_path = self.home / "state.json"
         self._lock_path = self.home / "store.lock"
@@ -165,6 +165,7 @@ class RunnerStore:
                 rec["marketplace"] = OFFICIAL_MARKETPLACE_NAME
                 rec["official"] = True
                 rec["trusted"] = True
+                rec["migrated_from_bundled"] = True
                 rec.pop("bundled", None)
             else:
                 rec["official"] = bool(rec.get("official") is True)
@@ -265,3 +266,6 @@ class RunnerStore:
         if not _ID_RE.match(str(name or "")):
             raise RunnerError("Invalid marketplace name.")
         return self.home / "marketplaces" / name / "snapshot"
+
+    def official_cache(self) -> Path:
+        return self.home / "official-marketplace" / "snapshot"

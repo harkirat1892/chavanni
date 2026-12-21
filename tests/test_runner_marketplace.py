@@ -445,3 +445,60 @@ def test_official_refresh_twice_and_conflict_records_error(tmp_path: Path, monke
         mkt.refresh_official_marketplace(store)
     official = mkt.list_marketplaces(store)[0]
     assert official["status"] == "error" and official["error"]
+
+
+def test_legacy_custom_marketplaces_using_reserved_names_are_isolated(tmp_path: Path, monkeypatch):
+    store = _store(tmp_path)
+    _refresh_official(tmp_path, monkeypatch)
+    # Simulate pre-migration custom marketplaces with both reserved names and installed plugins.
+    for old_name, plugin_id in (
+        (runner_config.OFFICIAL_MARKETPLACE_NAME, "custom-a"),
+        (runner_config.OFFICIAL_CACHE_NAME, "custom-b"),
+    ):
+        source = tmp_path / f"src-{plugin_id}"
+        _write_marketplace(source, plugin_id=plugin_id)
+        # Create legacy state directly with snapshot in the old custom cache layout.
+        import shutil
+
+        shutil.copytree(source, store.home / "marketplaces" / old_name / "snapshot")
+        state = store.load()
+        state.setdefault("marketplaces", []).append(
+            {"name": old_name, "source": str(source), "kind": "path"}
+        )
+        state.setdefault("plugins", []).append(
+            {
+                "id": plugin_id,
+                "name": plugin_id,
+                "version": "0.1.0",
+                "description": "legacy",
+                "marketplace": old_name,
+                "digest": "0" * 64,
+                "path": f"plugins/{plugin_id}/0.1.0-{ '0' * 12}",
+                "mode": "service",
+                "command": ["definitely-missing-legacy"],
+                "env": [],
+                "manifest_path": "chavanni-extension.toml",
+            }
+        )
+        # Make the fake installed snapshot path valid only for record validation if needed.
+        store.save(state)
+    # Migrate via ensure/list; official refresh uses an isolated cache outside custom namespace.
+    mkt.refresh_official_marketplace(store)
+    markets = {m["name"]: m for m in mkt.list_marketplaces(store)}
+    assert runner_config.OFFICIAL_MARKETPLACE_NAME in markets
+    assert runner_config.OFFICIAL_CACHE_NAME not in markets
+    renamed = [name for name in markets if name.startswith("custom-")]
+    assert len(renamed) == 2
+    assert all(markets[name]["official"] is False and markets[name]["trusted"] is False for name in renamed)
+    official = markets[runner_config.OFFICIAL_MARKETPLACE_NAME]
+    assert official["official"] is True and official["status"] == "ready"
+    # Refreshing a migrated custom marketplace does not touch the official cache.
+    for name in renamed:
+        mkt.update_marketplace(store, name)
+    assert mkt.list_marketplaces(store)[0]["status"] == "ready"
+    # Installed plugin references moved to the renamed custom marketplaces.
+    state = store.load()
+    by_id = {p["id"]: p for p in state["plugins"]}
+    assert by_id["custom-a"]["marketplace"] in renamed
+    assert by_id["custom-b"]["marketplace"] in renamed
+    assert by_id["custom-a"]["marketplace"] != by_id["custom-b"]["marketplace"]

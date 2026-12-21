@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -744,13 +745,13 @@ def test_tool_command_script_paths_stay_in_snapshot(tmp_path: Path):
     (snapshot / "tool.py").write_text("print('ok')\n")
     base = {"mode": "tool", "command": ["python3", "tool.py"]}
     resolved_cmd, _ = Supervisor._build_command(None, base, snapshot)
-    assert resolved_cmd == ["python3", str((snapshot / "tool.py").resolve())]
+    assert resolved_cmd == [sys.executable, str((snapshot / "tool.py").resolve())]
     worker = snapshot / "worker"
     worker.write_text("print('worker')\n")
     resolved_worker, _ = Supervisor._build_command(
         None, {"mode": "tool", "command": ["python3", "worker"]}, snapshot
     )
-    assert resolved_worker == ["python3", str(worker.resolve())]
+    assert resolved_worker == [sys.executable, str(worker.resolve())]
     bash_worker, _ = Supervisor._build_command(
         None, {"mode": "tool", "command": ["bash", "-e", "worker"]}, snapshot
     )
@@ -758,7 +759,7 @@ def test_tool_command_script_paths_stay_in_snapshot(tmp_path: Path):
     python_flag, _ = Supervisor._build_command(
         None, {"mode": "tool", "command": ["python3", "-u", "worker"]}, snapshot
     )
-    assert python_flag == ["python3", "-u", str(worker.resolve())]
+    assert python_flag == [sys.executable, "-u", str(worker.resolve())]
     args_cmd, _ = Supervisor._build_command(
         None,
         {
@@ -895,5 +896,84 @@ def test_tool_upgrade_runs_new_snapshot_executable_behavior(tmp_path: Path):
             )
             text = client.get(f"/api/instances/{iid}/logs").json()["text"]
             assert "VERSION-TWO" in text
+    finally:
+        server.stop()
+
+
+def test_python_plugin_uses_runner_interpreter_even_without_path(tmp_path: Path, monkeypatch):
+    source = tmp_path / "interp-market"
+    _market_source(
+        source,
+        mode="tool",
+        script="import sys; print('PYEXE=' + sys.executable, flush=True)\n",
+    )
+    _, server = _start_server(tmp_path)
+    try:
+        with _client(server) as client:
+            assert client.post(
+                "/api/marketplaces", json={"name": "interp", "source": str(source)}
+            ).status_code == 201
+            assert client.post(
+                "/api/plugins/demo-ext/install", json={"trust": True}
+            ).status_code == 200
+            r = client.post(
+                "/api/instances",
+                json={
+                    "name": "Interpreter",
+                    "plugin_id": "demo-ext",
+                    "chavanni_url": "http://127.0.0.1:8765",
+                    "extension_id": "interp-ext",
+                    "token": "chv_interp_token",
+                },
+            )
+            iid = r.json()["id"]
+            monkeypatch.setenv("PATH", "/nonexistent-bin")
+            assert client.post(f"/api/instances/{iid}/start", json={}).status_code == 200
+            _wait(
+                lambda: client.get(f"/api/instances/{iid}").json()["runtime"]["status"]
+                == "exited"
+            )
+            logs = client.get(f"/api/instances/{iid}/logs").json()["text"]
+            assert f"PYEXE={sys.executable}" in logs
+    finally:
+        server.stop()
+
+
+def test_legacy_bundled_command_gives_actionable_upgrade_error(tmp_path: Path):
+    source = tmp_path / "legacy-market"
+    _market_source(source, mode="service")
+    meta = json.loads((source / "extensions" / "demo" / "runner.json").read_text())
+    meta["command"] = ["missing-legacy-chavanni-mail", "--listen"]
+    (source / "extensions" / "demo" / "runner.json").write_text(json.dumps(meta))
+    store, server = _start_server(tmp_path)
+    try:
+        with _client(server) as client:
+            assert client.post(
+                "/api/marketplaces", json={"name": "legacy", "source": str(source)}
+            ).status_code == 201
+            assert client.post(
+                "/api/plugins/demo-ext/install", json={"trust": True}
+            ).status_code == 200
+            with store.transaction() as state:
+                rec = state["plugins"][0]
+                rec["bundled"] = True
+                rec["marketplace"] = "bundled"
+                rec.pop("official", None)
+                rec.pop("trusted", None)
+            r = client.post(
+                "/api/instances",
+                json={
+                    "name": "Legacy",
+                    "plugin_id": "demo-ext",
+                    "chavanni_url": "http://127.0.0.1:8765",
+                    "extension_id": "legacy-ext",
+                    "token": "chv_legacy_token",
+                },
+            )
+            iid = r.json()["id"]
+            r = client.post(f"/api/instances/{iid}/start", json={})
+            assert r.status_code == 400
+            message = r.json()["error"].lower()
+            assert "old bundled marketplace" in message and "upgrade" in message
     finally:
         server.stop()

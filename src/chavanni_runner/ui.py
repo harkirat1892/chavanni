@@ -295,7 +295,7 @@ code { font-family:var(--mono); font-size:12px; }
       '<label><span>Extension ID (from Connections)</span><input data-add-field="extension_id" value="' + esc(draft.extension_id) + '" placeholder="mail-fetcher or mail-fetcher-2"></label></div>' +
       '<label><span>Extension token (shown once in Chavanni Connections)</span><input type="password" autocomplete="off" data-add-field="token"></label>' +
       (plugin && manifest ? '<details><summary>Manifest to paste in Chavanni → Settings → Connections</summary><p class="muted">In Chavanni open Settings → Connections → Add connection, paste this manifest, approve scopes, copy the token and extension ID back here.</p><pre id="add-manifest">' + esc(manifest) + '</pre><div class="form-actions"><button type="button" data-action="copy-manifest" data-scope="add">Copy manifest</button><button type="button" data-action="copy-toml" data-scope="add">Copy TOML</button></div></details>' : '') +
-      (plugin && plugin.mode === "tool" ? '<label><span>Working folder for tool (optional; absolute path, defaults to home)</span><input data-add-field="workdir" value="' + esc(draft.workdir || "") + '" placeholder="/home/you/statements"></label>' : '') +
+      (plugin && plugin.mode === "tool" ? '<label><span>Working folder for tool (optional; absolute path, defaults to home)</span><input data-add-field="workdir" value="' + esc(draft.workdir || "") + '" placeholder="/path/to/statements"></label>' : '') +
       envFieldsHtml(plugin, false, null) +
       (plugin && plugin.mode === "tool" ? '' : '<label class="check-row"><input type="checkbox" data-add-field="start"' + (draft.start ? ' checked' : '') + '><span>Start automatically after creating (service plugins)</span></label>') +
       '<div class="form-actions"><button type="button" class="primary" data-action="create-instance">Create instance</button><button type="button" data-action="toggle-add">Cancel</button></div></section>';
@@ -311,7 +311,7 @@ code { font-family:var(--mono); font-size:12px; }
       '<label><span>Chavanni URL</span><input data-edit-field="chavanni_url" value="' + esc(draft.chavanni_url ?? inst.chavanni_url) + '"></label>' +
       '<label><span>Extension ID</span><input data-edit-field="extension_id" value="' + esc(draft.extension_id ?? inst.extension_id) + '"></label>' +
       '<label><span>Replace token (' + (inst.has_token ? 'currently set' : 'not set') + ' — leave blank to keep)</span><input type="password" autocomplete="off" data-edit-field="token" value=""></label>' +
-      (inst.plugin_mode === "tool" ? '<label><span>Working folder for tool (optional; absolute path, blank uses home)</span><input data-edit-field="workdir" value="' + esc(draft.workdir || "") + '" placeholder="/home/you/statements"></label>' : '') +
+      (inst.plugin_mode === "tool" ? '<label><span>Working folder for tool (optional; absolute path, blank uses home)</span><input data-edit-field="workdir" value="' + esc(draft.workdir || "") + '" placeholder="/path/to/statements"></label>' : '') +
       '</div>' +
       '<p class="muted">Local secrets are never returned by the API or pre-filled in the UI. Leave a secret field blank to keep the existing value.</p>' +
       envFieldsHtml(pluginForEnv, true, inst.env_set) +
