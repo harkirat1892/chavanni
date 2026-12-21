@@ -10,8 +10,8 @@ never import or spawn it, and every extension still works standalone with `chava
 - Official marketplace (`https://github.com/shantanugoel/chavanni-extensions.git`) plus custom local/Git marketplaces.
 - Multiple independent extensions (runner instances) of the same plugin, each with its own URL, extension ID,
   token, scopes, settings and local secrets.
-- Immutable plugin snapshots, supervised service processes with crash backoff, one-shot tool runs and bounded
-  redacted logs.
+- Immutable plugin snapshots with update previews, retained previous snapshots/rollback, supervised service
+  processes with crash backoff, one-shot tool runs and bounded redacted logs.
 - Extension-owned automatic schedules (`auto_check_minutes`, default `0` off).
 
 **Settings → Connections** remains authoritative for scopes, trust, settings, PAN limits, actions and
@@ -59,9 +59,12 @@ Chavanni with its own ID and token; the API and CLI still call these records `in
      tools run on demand from their card.
 3. Optional automatic checks: set `auto_check_minutes` in **Chavanni → Connections** per extension. The extension
    owns the loop; the runner only supervises the process.
-4. **Plugins** manages the catalogue separately: installed snapshots (with **Set up extension**, **Upgrade**,
-   **Uninstall** and “Used by N extensions”), available plugins and counts. **Edit** on an extension keeps the
-   same connection-first ordering: URL, manifest/copy, extension ID, token status/replace, then settings.
+4. **Plugins** manages snapshots separately: installed plugins (with **Set up extension**, **Preview update**,
+   **Uninstall** and “Used by N extensions”), available plugins and counts. **Preview update** shows version,
+   source/trust changes, runtime metadata changes and running service instances that will restart before you
+   confirm. **Snapshots & rollback** lists retained versions; rolling back switches the local snapshot and
+   restarts running services. **Edit** on an extension keeps the same connection-first ordering: URL,
+   manifest/copy, extension ID, token status/replace, then settings.
 
 ## Service vs tool plugins
 
@@ -84,7 +87,10 @@ chavanni-runner plugin list
 chavanni-runner plugin manifest mail-fetcher
 chavanni-runner plugin install mail-fetcher
 chavanni-runner plugin install demo-ext --marketplace my-marketplaces --trust
+chavanni-runner plugin upgrade mail-fetcher --dry-run
 chavanni-runner plugin upgrade mail-fetcher
+chavanni-runner plugin history mail-fetcher
+chavanni-runner plugin rollback mail-fetcher
 chavanni-runner plugin uninstall mail-fetcher
 chavanni-runner instance add "Gmail statements" --plugin mail-fetcher \
   --url http://127.0.0.1:8765 --extension-id mail-fetcher \
@@ -105,18 +111,24 @@ chavanni-runner instance add ... --plugin converters --workdir /path/to/statemen
 chavanni-runner instance start converters --arg groww --arg groww_stocks_pnl_report.csv
 ```
 
-External/untrusted plugins require `--trust` on install/upgrade. `plugin install`/`upgrade` exits non-zero if
-a running service failed to restart.
+External/untrusted plugins require `--trust` on install/upgrade. `plugin upgrade --dry-run` prints the update
+preview without switching snapshots. The runner keeps the active snapshot plus two previous snapshots per
+plugin; successful activation prunes older ones, while a failed service restart keeps all snapshots and marks
+the active snapshot failed so you can inspect logs and roll back. `plugin install`/`upgrade`/`rollback` exits
+non-zero if a running service failed to restart. `plugin rollback` defaults to the previous snapshot or accepts
+`--to <version|digest>`. Uninstalling removes the active and retained snapshots. Marketplace refresh is
+catalogue-only; plugin code changes only on explicit install/upgrade/rollback.
 
 ## Files, logs and security
 
 Runner home default `~/.config/chavanni-runner` (0700 dirs, 0600 files):
 
-- `state.json` — official/custom marketplaces, installed snapshots, instances and desired state
+- `state.json` — official/custom marketplaces, installed snapshots with retained history, instances and
+  desired state
 - `api_token` — local runner API token
 - `instances/<id>.env.json` — that instance's Chavanni token and declared secret env values
 - `logs/<id>.log` + `.log.1` — redacted, bounded logs (512 KB rotation)
-- `plugins/` — immutable installed plugin snapshots
+- `plugins/` — immutable installed plugin snapshots (active plus retained previous versions)
 - `marketplaces/` — custom marketplace snapshots
 - `official-marketplace/` — official marketplace cache (isolated from custom names)
 

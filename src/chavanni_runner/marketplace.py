@@ -26,6 +26,8 @@ from chavanni_runner.store import RunnerError, RunnerStore, utc_now
 
 MARKETPLACE_SCHEMA = "chavanni-marketplace/1"
 PLUGIN_META_SCHEMA = "chavanni-runner-plugin/1"
+# Active snapshot plus at most two previous snapshots are retained.
+PLUGIN_SNAPSHOT_HISTORY_LIMIT = 2
 _RESERVED_MARKETPLACE_NAMES = frozenset(
     {OFFICIAL_MARKETPLACE_NAME, OFFICIAL_CACHE_NAME, "bundled", "official"}
 )
@@ -414,6 +416,7 @@ def _validate_plugin_folder(root: Path, entry: dict[str, Any]) -> dict[str, Any]
         "command": list(cmd),
         "env": env,
         "usage": usage,
+        "runner_meta": meta,
         "digest": _plugin_digest(folder),
     }
 
@@ -560,7 +563,9 @@ def _all_plugins_locked(store: RunnerStore, state: dict[str, Any]) -> list[dict[
     entries: list[dict[str, Any]] = []
     seen: dict[str, str] = {}
     installed = {
-        str(p["id"]): p for p in state.get("plugins", []) if isinstance(p, dict)
+        str(pid): bundle["active"]
+        for pid, bundle in state.get("plugins", {}).items()
+        if isinstance(bundle, dict) and isinstance(bundle.get("active"), dict)
     }
     for market in _all_marketplaces_locked(store, state):
         if market.get("spec") is None:
@@ -616,14 +621,49 @@ def list_plugins(store: RunnerStore) -> list[dict[str, Any]]:
         return _all_plugins_locked(store, state)
 
 
+def _active_plugins_locked(state: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        bundle["active"]
+        for bundle in state.get("plugins", {}).values()
+        if isinstance(bundle, dict) and isinstance(bundle.get("active"), dict)
+    ]
+
+
 def installed_plugins(store: RunnerStore) -> list[dict[str, Any]]:
     with store._file_lock():
         state = store._load_locked()
         out = []
-        for rec in state.get("plugins", []):
+        for rec in _active_plugins_locked(state):
+            item = dict(rec)
+            item["absolute_path"] = str(_plugin_record_path(store, rec))
+            out.append(item)
+        return out
+
+
+def get_installed_plugin(store: RunnerStore, plugin_id: str) -> dict[str, Any]:
+    with store._file_lock():
+        state = store._load_locked()
+        bundle = state.get("plugins", {}).get(plugin_id)
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
+            raise RunnerError(f"Plugin '{plugin_id}' is not installed.")
+        rec = dict(bundle["active"])
+        rec["absolute_path"] = str(_plugin_record_path(store, rec))
+        return rec
+
+
+def plugin_history(store: RunnerStore, plugin_id: str) -> list[dict[str, Any]]:
+    with store._file_lock():
+        state = store._load_locked()
+        bundle = state.get("plugins", {}).get(plugin_id)
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
+            raise RunnerError(f"Plugin '{plugin_id}' is not installed.")
+        active = dict(bundle["active"])
+        active["is_active"] = True
+        out = [active]
+        for rec in reversed(bundle.get("history", [])):
             if isinstance(rec, dict):
                 item = dict(rec)
-                item["absolute_path"] = str(_plugin_record_path(store, rec))
+                item["is_active"] = False
                 out.append(item)
         return out
 
@@ -641,7 +681,7 @@ def _safe_path_under(base: Path, parts: list[str], *, label: str) -> Path:
     return current
 
 
-def _plugin_record_path(store: RunnerStore, record: dict[str, Any]) -> Path:
+def _plugin_snapshot_path(store: RunnerStore, record: dict[str, Any]) -> Path:
     rel = str(record.get("path") or "")
     if not rel or rel.startswith("/"):
         raise RunnerError("Installed plugin path is invalid.")
@@ -658,17 +698,24 @@ def _plugin_record_path(store: RunnerStore, record: dict[str, Any]) -> Path:
     if parts != expected_rel.parts:
         raise RunnerError("Installed plugin path does not match its recorded identity.")
     plugins_root = store.home / "plugins"
-    path = _safe_path_under(plugins_root, list(parts[1:]), label="Plugin snapshot")
-    if not path.is_dir():
+    return _safe_path_under(plugins_root, list(parts[1:]), label="Plugin snapshot")
+
+
+def _plugin_record_path(store: RunnerStore, record: dict[str, Any]) -> Path:
+    path = _plugin_snapshot_path(store, record)
+    if path.is_symlink() or not path.is_dir():
         raise RunnerError("Installed plugin snapshot is missing.")
     return path
 
 
 def _safe_remove_plugin_snapshot(store: RunnerStore, record: dict[str, Any]) -> None:
-    path = _plugin_record_path(store, record)
+    path = _plugin_snapshot_path(store, record)
     if path.is_symlink():
         raise RunnerError("Refusing to remove a symbolic linked plugin snapshot.")
-    shutil.rmtree(path)
+    if path.exists():
+        if not path.is_dir():
+            raise RunnerError("Installed plugin snapshot path is not a directory.")
+        shutil.rmtree(path)
     parent = path.parent
     if (
         parent != store.home / "plugins"
@@ -879,9 +926,7 @@ def _validate_new_marketplace_against_state(
             raise RunnerError(
                 f"Plugin id(s) already provided by '{other_name}': {', '.join(conflict)}."
             )
-    for plugin in state.get("plugins", []):
-        if not isinstance(plugin, dict):
-            continue
+    for plugin in _active_plugins_locked(state):
         pid = str(plugin.get("id") or "")
         source_market = str(plugin.get("marketplace") or "")
         if pid in new_ids and source_market != name:
@@ -1082,12 +1127,15 @@ def _migrate_conflicting_custom_names(
             renames[old] = new
             changed = True
         if renames:
-            for plugin in state.get("plugins", []):
-                if not isinstance(plugin, dict) or plugin.get("official") is True:
+            for bundle in state.get("plugins", {}).values():
+                if not isinstance(bundle, dict):
                     continue
-                old_market = str(plugin.get("marketplace") or "")
-                if old_market in renames:
-                    plugin["marketplace"] = renames[old_market]
+                for plugin in [bundle.get("active"), *bundle.get("history", [])]:
+                    if not isinstance(plugin, dict) or plugin.get("official") is True:
+                        continue
+                    old_market = str(plugin.get("marketplace") or "")
+                    if old_market in renames:
+                        plugin["marketplace"] = renames[old_market]
     except BaseException:
         for old_root, new_root in reversed(moves):
             try:
@@ -1309,7 +1357,7 @@ def remove_marketplace(store: RunnerStore, name: str) -> None:
         if rec is None:
             raise RunnerError(f"Marketplace '{clean}' was not found.")
         installed = [
-            p for p in state.get("plugins", []) if isinstance(p, dict) and p.get("marketplace") == clean
+            p for p in _active_plugins_locked(state) if p.get("marketplace") == clean
         ]
         if installed:
             ids = ", ".join(str(p.get("id")) for p in installed)
@@ -1349,9 +1397,340 @@ def _find_plugin_source(
     market, plugin = matches[0]
     plugin = dict(plugin)
     plugin["marketplace"] = market["name"]
+    plugin["marketplace_source"] = str(market.get("source") or "")
     plugin["official"] = bool(market.get("official"))
     plugin["trusted"] = bool(market.get("trusted"))
     return plugin
+
+
+def _parse_manifest(text: str, *, label: str) -> dict[str, Any]:
+    try:
+        parsed = tomllib.loads(text)
+    except (ValueError, tomllib.TOMLDecodeError) as exc:
+        raise RunnerError(f"{label} manifest is invalid TOML: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise RunnerError(f"{label} manifest must be a TOML table.")
+    return parsed
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _snapshot_manifest_meta(
+    store: RunnerStore, record: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    snapshot = _plugin_record_path(store, record)
+    manifest_name = str(record.get("manifest_path") or "chavanni-extension.toml")
+    manifest_path = snapshot / manifest_name
+    runner_path = snapshot / "runner.json"
+    for path in (manifest_path, runner_path):
+        if path.is_symlink() or not path.is_file():
+            raise RunnerError("Installed plugin metadata is missing.")
+    try:
+        manifest = _parse_manifest(
+            manifest_path.read_text(encoding="utf-8"), label=f"Installed plugin '{record.get('id')}'"
+        )
+        runner = json.loads(runner_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise RunnerError(f"Could not read installed plugin metadata: {exc}") from exc
+    if not isinstance(runner, dict):
+        raise RunnerError("Installed plugin runner.json must be an object.")
+    return manifest, runner
+
+
+def _scope_tokens(raw: object) -> set[str]:
+    tokens: set[str] = set()
+    if isinstance(raw, dict):
+        for kind, values in raw.items():
+            if isinstance(values, list):
+                for value in values:
+                    tokens.add(f"{kind}:{value}")
+            else:
+                tokens.add(f"{kind}:{values}")
+    elif isinstance(raw, list):
+        for value in raw:
+            tokens.add(str(value))
+    return tokens
+
+
+def _setting_type(spec: object) -> str:
+    if isinstance(spec, dict):
+        return str(spec.get("type") or "string").strip().lower()
+    return "string"
+
+
+def _manifest_diff(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    old_scopes = _scope_tokens(old.get("scopes"))
+    new_scopes = _scope_tokens(new.get("scopes"))
+    old_settings = old.get("settings") if isinstance(old.get("settings"), dict) else {}
+    new_settings = new.get("settings") if isinstance(new.get("settings"), dict) else {}
+    old_setting_keys = set(old_settings)
+    new_setting_keys = set(new_settings)
+    settings_common = old_setting_keys & new_setting_keys
+    settings_type_changed = sorted(
+        key
+        for key in settings_common
+        if _setting_type(old_settings[key]) != _setting_type(new_settings[key])
+    )
+    settings_changed = sorted(
+        key
+        for key in settings_common
+        if key not in settings_type_changed
+        and _canonical_json(old_settings[key]) != _canonical_json(new_settings[key])
+    )
+    old_actions = {
+        str(item.get("id")): item
+        for item in (old.get("actions") or [])
+        if isinstance(item, dict) and item.get("id")
+    }
+    new_actions = {
+        str(item.get("id")): item
+        for item in (new.get("actions") or [])
+        if isinstance(item, dict) and item.get("id")
+    }
+    old_limits = old.get("limits") if isinstance(old.get("limits"), dict) else {}
+    new_limits = new.get("limits") if isinstance(new.get("limits"), dict) else {}
+    limits_changed = sorted(
+        key
+        for key in set(old_limits) | set(new_limits)
+        if _canonical_json(old_limits.get(key)) != _canonical_json(new_limits.get(key))
+    )
+    old_requires = {str(x) for x in (old.get("requires") or [])}
+    new_requires = {str(x) for x in (new.get("requires") or [])}
+    ignored = {"id", "version", "contract", "scopes", "settings", "actions", "limits", "requires"}
+    other_changed = sorted(
+        key
+        for key in (set(old) | set(new)) - ignored
+        if _canonical_json(old.get(key)) != _canonical_json(new.get(key))
+    )
+    return {
+        "contract": {
+            "from": old.get("contract"),
+            "to": new.get("contract"),
+        }
+        if old.get("contract") != new.get("contract")
+        else None,
+        "requires": {
+            "added": sorted(new_requires - old_requires),
+            "removed": sorted(old_requires - new_requires),
+        },
+        "scopes": {
+            "added": sorted(new_scopes - old_scopes),
+            "removed": sorted(old_scopes - new_scopes),
+        },
+        "settings": {
+            "added": sorted(new_setting_keys - old_setting_keys),
+            "removed": sorted(old_setting_keys - new_setting_keys),
+            "type_changed": settings_type_changed,
+            "changed": settings_changed,
+        },
+        "actions": {
+            "added": sorted(set(new_actions) - set(old_actions)),
+            "removed": sorted(set(old_actions) - set(new_actions)),
+            "changed": sorted(
+                key
+                for key in set(old_actions) & set(new_actions)
+                if _canonical_json(old_actions[key]) != _canonical_json(new_actions[key])
+            ),
+        },
+        "limits": {"changed": limits_changed},
+        "other_changed": other_changed,
+    }
+
+
+
+def _runner_diff(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    old_env = {str(x) for x in (old.get("env") or []) if isinstance(x, str)}
+    new_env = {str(x) for x in (new.get("env") or []) if isinstance(x, str)}
+    ignored = {"schema", "mode", "command", "env", "usage"}
+    other_changed = sorted(
+        key
+        for key in (set(old) | set(new)) - ignored
+        if _canonical_json(old.get(key)) != _canonical_json(new.get(key))
+    )
+    return {
+        "schema": {"from": old.get("schema"), "to": new.get("schema")}
+        if old.get("schema") != new.get("schema")
+        else None,
+        "mode": {"from": old.get("mode"), "to": new.get("mode")}
+        if old.get("mode") != new.get("mode")
+        else None,
+        "command": {"from": old.get("command"), "to": new.get("command")}
+        if old.get("command") != new.get("command")
+        else None,
+        "env": {
+            "added": sorted(new_env - old_env),
+            "removed": sorted(old_env - new_env),
+        },
+        "usage": {"from": old.get("usage"), "to": new.get("usage")}
+        if old.get("usage") != new.get("usage")
+        else None,
+        "other_changed": other_changed,
+    }
+
+
+
+def plugin_update_preview(
+    store: RunnerStore,
+    plugin_id: str,
+    *,
+    marketplace: str | None = None,
+) -> dict[str, Any]:
+    """Return a read-only preview of installing or upgrading a plugin snapshot."""
+    with store._file_lock():
+        state = store._load_locked()
+        target = _find_plugin_source(store, state, plugin_id, marketplace)
+        bundle = state.get("plugins", {}).get(plugin_id)
+        existing = (
+            bundle.get("active")
+            if isinstance(bundle, dict) and isinstance(bundle.get("active"), dict)
+            else None
+        )
+        old_manifest: dict[str, Any] | None = None
+        old_runner: dict[str, Any] | None = None
+        if existing is not None:
+            old_manifest, old_runner = _snapshot_manifest_meta(store, existing)
+        latest = target
+        new_manifest = _parse_manifest(
+            str(latest.get("manifest_toml") or ""), label=f"Plugin '{plugin_id}'"
+        )
+        new_runner_raw = latest.get("runner_meta")
+        new_runner = dict(new_runner_raw) if isinstance(new_runner_raw, dict) else {}
+        old_manifest_cmp = (
+            {k: v for k, v in old_manifest.items() if k != "version"}
+            if old_manifest is not None
+            else None
+        )
+        new_manifest_cmp = {k: v for k, v in new_manifest.items() if k != "version"}
+        manifest_changed = bool(
+            old_manifest is not None
+            and _canonical_json(old_manifest_cmp) != _canonical_json(new_manifest_cmp)
+        )
+        manifest_diff = (
+            _manifest_diff(old_manifest, new_manifest)
+            if old_manifest is not None
+            else None
+        )
+        runner_changed = bool(
+            old_runner is not None
+            and _canonical_json(old_runner) != _canonical_json(new_runner)
+        )
+        runner_diff_data = (
+            _runner_diff(old_runner, new_runner) if old_runner is not None else None
+        )
+        instances = [
+            i
+            for i in state.get("instances", [])
+            if isinstance(i, dict) and i.get("plugin_id") == plugin_id
+        ]
+        target_mode = str(latest.get("mode") or "")
+        affected = [str(i.get("id")) for i in instances] if target_mode == "service" else []
+        old_source = str(existing.get("marketplace_source") or "") if existing else ""
+        new_source = str(latest.get("marketplace_source") or "")
+        old_trusted = bool(existing.get("trusted")) if existing else False
+        old_official = bool(existing.get("official")) if existing else False
+        new_trusted = bool(latest.get("trusted"))
+        new_official = bool(latest.get("official"))
+        source_changed = bool(
+            existing
+            and (
+                existing.get("marketplace") != latest.get("marketplace")
+                or (old_source and old_source != new_source)
+            )
+        )
+        version_changed = bool(
+            existing
+            and (
+                str(existing.get("version")) != str(latest.get("version"))
+                or str(existing.get("digest")) != str(latest.get("digest"))
+            )
+        )
+        source_same = existing is None or not old_source or old_source == new_source
+        installed_matches = bool(
+            existing
+            and str(existing.get("version")) == str(latest.get("version"))
+            and str(existing.get("digest")) == str(latest.get("digest"))
+            and existing.get("marketplace") == latest.get("marketplace")
+            and bool(existing.get("official")) == new_official
+            and bool(existing.get("trusted")) == new_trusted
+            and source_same
+        )
+        return {
+            "plugin_id": plugin_id,
+            "current": (
+                {
+                    "version": existing.get("version"),
+                    "digest": existing.get("digest"),
+                    "marketplace": existing.get("marketplace"),
+                    "marketplace_source": old_source,
+                    "official": old_official,
+                    "trusted": old_trusted,
+                    "mode": existing.get("mode"),
+                }
+                if existing
+                else None
+            ),
+            "target": {
+                "version": latest.get("version"),
+                "digest": latest.get("digest"),
+                "marketplace": latest.get("marketplace"),
+                "marketplace_source": new_source,
+                "official": new_official,
+                "trusted": new_trusted,
+                "mode": target_mode,
+                "name": latest.get("name"),
+                "description": latest.get("description"),
+            },
+            "up_to_date": installed_matches,
+            "version_changed": version_changed,
+            "source_changed": source_changed,
+            "trust_changed": bool(existing and old_trusted != new_trusted),
+            "trust_downgrade": bool(
+                existing and ((old_trusted and not new_trusted) or (old_official and not new_official))
+            ),
+            "trust_required": not new_trusted,
+            "manifest": {
+                "changed": manifest_changed,
+                "version_only": bool(
+                    existing
+                    and not manifest_changed
+                    and str(existing.get("version")) != str(latest.get("version"))
+                ),
+                "diff": manifest_diff,
+            },
+            "runner": {
+                "changed": runner_changed,
+                "diff": runner_diff_data,
+            },
+            "restart_required": bool(affected),
+            "affected_instances": affected,
+        }
+
+
+
+def _new_plugin_record(plugin: dict[str, Any], rel: str, digest: str) -> dict[str, Any]:
+    return {
+        "id": str(plugin["id"]),
+        "name": plugin["name"],
+        "version": plugin["version"],
+        "description": plugin["description"],
+        "marketplace": plugin["marketplace"],
+        "marketplace_source": str(plugin.get("marketplace_source") or ""),
+        "digest": digest,
+        "path": rel,
+        "mode": plugin["mode"],
+        "command": plugin["command"],
+        "env": plugin["env"],
+        "usage": plugin["usage"],
+        "manifest_path": "chavanni-extension.toml",
+        "installed_at": _utc(),
+        "activated_at": _utc(),
+        "activation_status": "pending",
+        "activation_error": None,
+        "official": bool(plugin["official"]),
+        "trusted": bool(plugin["trusted"]),
+    }
 
 
 def install_plugin(
@@ -1370,19 +1749,24 @@ def install_plugin(
                 f"Plugin '{plugin_id}' comes from untrusted marketplace '{plugin['marketplace']}' "
                 "and executes third-party code. Confirm trust (--trust / UI confirmation) to install."
             )
-        existing = next(
-            (
-                p
-                for p in state.get("plugins", [])
-                if isinstance(p, dict) and p.get("id") == plugin_id
-            ),
-            None,
+        bundle = state.get("plugins", {}).get(plugin_id)
+        existing = (
+            bundle["active"]
+            if isinstance(bundle, dict) and isinstance(bundle.get("active"), dict)
+            else None
+        )
+        old_source = str(existing.get("marketplace_source") or "") if existing else ""
+        source_same = existing is None or not old_source or old_source == str(
+            plugin.get("marketplace_source") or ""
         )
         installed_matches = bool(
             existing
-            and str(existing.get("version")) == plugin["version"]
-            and str(existing.get("digest")) == plugin["digest"]
+            and str(existing.get("version")) == str(plugin["version"])
+            and str(existing.get("digest")) == str(plugin["digest"])
             and existing.get("marketplace") == plugin["marketplace"]
+            and bool(existing.get("official")) == bool(plugin["official"])
+            and bool(existing.get("trusted")) == bool(plugin["trusted"])
+            and source_same
         )
         if existing and installed_matches:
             return existing
@@ -1416,71 +1800,155 @@ def install_plugin(
                 raise RunnerError("Refusing to use a symbolic link in the plugins folder.")
             final.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             final_existed = final.exists()
+            created_final = False
             if final_existed:
-                if final.is_symlink():
-                    raise RunnerError("Refusing to replace a symbolic linked plugin snapshot.")
-                shutil.rmtree(final)
-            os.replace(staging, final)
+                if final.is_symlink() or not final.is_dir():
+                    raise RunnerError("Refusing to replace an unsafe plugin snapshot path.")
+                if _plugin_digest(final) != copied["digest"]:
+                    raise RunnerError(
+                        "Installed plugin snapshot conflicts with its recorded digest; "
+                        "remove the plugin directory manually and reinstall."
+                    )
+                shutil.rmtree(staging, ignore_errors=True)
+            else:
+                os.replace(staging, final)
+                created_final = True
             rel = final.relative_to(store.home).as_posix()
-            record = {
-                "id": plugin_id,
-                "name": plugin["name"],
-                "version": plugin["version"],
-                "description": plugin["description"],
-                "marketplace": plugin["marketplace"],
-                "digest": copied["digest"],
-                "path": rel,
-                "mode": plugin["mode"],
-                "command": plugin["command"],
-                "env": plugin["env"],
-                "usage": plugin["usage"],
-                "manifest_path": "chavanni-extension.toml",
-                "installed_at": _utc(),
-                "official": bool(plugin["official"]),
-                "trusted": bool(plugin["trusted"]),
+            record = _new_plugin_record(plugin, rel, copied["digest"])
+            if existing is None:
+                record["activation_status"] = "active"
+            history = list(bundle.get("history", [])) if isinstance(bundle, dict) else []
+            if existing and str(existing.get("path") or "") != rel:
+                history.append(dict(existing))
+            state.setdefault("plugins", {})[plugin_id] = {
+                "active": record,
+                "history": history,
             }
-            if existing:
-                state["plugins"] = [
-                    p for p in state.get("plugins", []) if p is not existing
-                ]
-            state.setdefault("plugins", []).append(record)
             try:
                 store._save_locked(state)
             except BaseException:
-                # State still points at the old snapshot; remove the new orphan.
-                if final.is_dir() and not final.is_symlink():
+                # State still points at the old bundle; remove the new orphan only.
+                if created_final and final.is_dir() and not final.is_symlink():
                     shutil.rmtree(final, ignore_errors=True)
-                if not final_existed:
+                if created_final:
                     try:
                         final.parent.rmdir()
                     except OSError:
                         pass
                 raise
-            # Only delete the old snapshot after the new state is durably saved.
-            if existing and str(existing.get("path") or "") != rel:
-                try:
-                    _safe_remove_plugin_snapshot(store, existing)
-                except RunnerError:
-                    pass
             return record
         finally:
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
 
 
+def finalize_plugin_activation(
+    store: RunnerStore, plugin_id: str, *, error: str | None = None
+) -> dict[str, Any]:
+    """Mark an update/rollback activation result and prune old snapshots on success."""
+    with store._file_lock():
+        state = store._load_locked()
+        bundle = state.get("plugins", {}).get(plugin_id)
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
+            raise RunnerError(f"Plugin '{plugin_id}' is not installed.")
+        active = dict(bundle["active"])
+        history = list(bundle.get("history", []))
+        if error:
+            active["activation_status"] = "failed"
+            active["activation_error"] = str(error)[:500]
+            state["plugins"][plugin_id] = {"active": active, "history": history}
+            store._save_locked(state)
+            return active
+        active["activation_status"] = "ok"
+        active["activation_error"] = None
+        active["activated_at"] = _utc()
+        prune: list[dict[str, Any]] = []
+        while len(history) > PLUGIN_SNAPSHOT_HISTORY_LIMIT:
+            prune.append(history.pop(0))
+        state["plugins"][plugin_id] = {"active": active, "history": history}
+        store._save_locked(state)
+        protected = {
+            str(rec.get("path") or "")
+            for rec in [active, *history]
+            if isinstance(rec, dict)
+        }
+        removed: set[str] = set()
+        for old in prune:
+            rel = str(old.get("path") or "")
+            if not rel or rel in protected or rel in removed:
+                continue
+            removed.add(rel)
+            try:
+                _safe_remove_plugin_snapshot(store, old)
+            except (OSError, RunnerError):
+                pass
+        return active
+
+
+def rollback_plugin(
+    store: RunnerStore, plugin_id: str, *, to: str | None = None
+) -> dict[str, Any]:
+    with store._file_lock():
+        state = store._load_locked()
+        bundle = state.get("plugins", {}).get(plugin_id)
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
+            raise RunnerError(f"Plugin '{plugin_id}' is not installed.")
+        active = bundle["active"]
+        history = [dict(x) for x in bundle.get("history", []) if isinstance(x, dict)]
+        if not history:
+            raise RunnerError(
+                f"Plugin '{plugin_id}' has no previous snapshot to roll back to."
+            )
+        target: dict[str, Any] | None = None
+        if to is None or not str(to).strip():
+            target = history[-1]
+        else:
+            wanted = str(to).strip()
+            if str(active.get("version")) == wanted or str(active.get("digest")) == wanted:
+                raise RunnerError("That snapshot is already active.")
+            matches = [
+                rec
+                for rec in history
+                if str(rec.get("version")) == wanted or str(rec.get("digest")) == wanted
+            ]
+            if not matches and len(wanted) >= 7:
+                matches = [
+                    rec for rec in history if str(rec.get("digest") or "").startswith(wanted)
+                ]
+            if not matches:
+                raise RunnerError(
+                    f"No previous snapshot of '{plugin_id}' matches '{wanted}'."
+                )
+            if len(matches) > 1:
+                raise RunnerError(
+                    f"Several previous snapshots of '{plugin_id}' match '{wanted}'; pass a digest."
+                )
+            target = matches[0]
+        if str(target.get("digest")) == str(active.get("digest")) and str(
+            target.get("path")
+        ) == str(active.get("path")):
+            raise RunnerError("That snapshot is already active.")
+        _plugin_record_path(store, target)
+        remaining = [rec for rec in history if rec is not target]
+        if str(active.get("path") or "") != str(target.get("path") or ""):
+            remaining.append(dict(active))
+        new_active = dict(target)
+        new_active["activated_at"] = _utc()
+        new_active["activation_status"] = "pending"
+        new_active["activation_error"] = None
+        state["plugins"][plugin_id] = {"active": new_active, "history": remaining}
+        store._save_locked(state)
+        return new_active
+
+
 def uninstall_plugin(store: RunnerStore, plugin_id: str) -> None:
     with store._file_lock():
         state = store._load_locked()
-        rec = next(
-            (
-                p
-                for p in state.get("plugins", [])
-                if isinstance(p, dict) and p.get("id") == plugin_id
-            ),
-            None,
-        )
-        if rec is None:
+        bundle = state.get("plugins", {}).get(plugin_id)
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
             raise RunnerError(f"Plugin '{plugin_id}' is not installed.")
+        active = bundle["active"]
+        history = [rec for rec in bundle.get("history", []) if isinstance(rec, dict)]
         users = [
             i
             for i in state.get("instances", [])
@@ -1491,15 +1959,29 @@ def uninstall_plugin(store: RunnerStore, plugin_id: str) -> None:
             raise RunnerError(
                 f"Plugin '{plugin_id}' is used by instance(s): {names}. Remove those instances first."
             )
-        # Validate and save state first so a failed write never loses the snapshot.
-        _plugin_record_path(store, rec)
-        state["plugins"] = [
-            p for p in state.get("plugins", []) if p is not rec
-        ]
+        records = [active, *history]
+        # Validate all snapshot paths (including symlink guards) before saving state.
+        for rec in records:
+            _plugin_snapshot_path(store, rec)
+        state["plugins"] = {
+            pid: item
+            for pid, item in state.get("plugins", {}).items()
+            if pid != plugin_id
+        }
         store._save_locked(state)
-        try:
-            _safe_remove_plugin_snapshot(store, rec)
-        except (OSError, RunnerError) as exc:
+        removed: set[str] = set()
+        errors: list[str] = []
+        for rec in records:
+            rel = str(rec.get("path") or "")
+            if not rel or rel in removed:
+                continue
+            removed.add(rel)
+            try:
+                _safe_remove_plugin_snapshot(store, rec)
+            except (OSError, RunnerError) as exc:
+                errors.append(str(exc))
+        if errors:
             raise RunnerError(
-                f"Plugin '{plugin_id}' was uninstalled but its snapshot could not be removed: {exc}"
-            ) from exc
+                f"Plugin '{plugin_id}' was uninstalled but snapshots could not be removed: "
+                + "; ".join(errors)
+            )

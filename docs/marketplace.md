@@ -93,11 +93,14 @@ From **Marketplaces** or CLI:
 
 `git` must be on `PATH`. A failed clone/validation leaves the previous marketplace unchanged. Updating a
 marketplace refreshes its catalogue only; installed plugin snapshots change only on explicit
-**Install**/**Upgrade**. External/untrusted marketplaces require explicit trust confirmation; official plugins
-require only explicit install/upgrade.
-
+**Install**/**Upgrade**/**Rollback**. Before an upgrade the runner previews runtime metadata changes, source or
+trust changes, and affected running services. External/untrusted marketplaces require explicit trust
+confirmation; official plugins require only explicit install/upgrade. The runner retains the active snapshot
+plus two previous snapshots per plugin for rollback (successful activations prune older ones; uninstall
+removes them all). A version-only manifest bump does not require a Chavanni connection manifest update.
 Removing a marketplace refuses while an installed plugin belongs to it. Uninstall those plugins first;
-snapshots remain immutable until upgraded/uninstalled.
+retained snapshots stay usable for rollback even if their source marketplace is later removed, and are
+immutable until upgraded/rolled back/uninstalled.
 
 ## Authoring checklist
 

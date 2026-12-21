@@ -149,10 +149,11 @@ def test_legacy_bundled_records_migrate_without_elevating_custom_names(tmp_path:
     rec = mkt.install_plugin(store, "mail-fetcher")
     state = store.load()
     state["official_marketplace"] = None
-    state["plugins"][0].pop("official", None)
-    state["plugins"][0].pop("trusted", None)
-    state["plugins"][0]["bundled"] = True
-    state["plugins"][0]["marketplace"] = "bundled"
+    rec_active = state["plugins"]["mail-fetcher"]["active"]
+    rec_active.pop("official", None)
+    rec_active.pop("trusted", None)
+    rec_active["bundled"] = True
+    rec_active["marketplace"] = "bundled"
     # A pre-existing custom marketplace using a reserved display name must not become trusted.
     import shutil
 
@@ -163,7 +164,7 @@ def test_legacy_bundled_records_migrate_without_elevating_custom_names(tmp_path:
     ]
     store.save(state)
     loaded = store.load()
-    plugin_rec = loaded["plugins"][0]
+    plugin_rec = loaded["plugins"]["mail-fetcher"]["active"]
     assert plugin_rec["marketplace"] == runner_config.OFFICIAL_MARKETPLACE_NAME
     assert plugin_rec["official"] is True and plugin_rec["trusted"] is True
     assert loaded["official_marketplace"] is None
@@ -465,8 +466,8 @@ def test_legacy_custom_marketplaces_using_reserved_names_are_isolated(tmp_path: 
         state.setdefault("marketplaces", []).append(
             {"name": old_name, "source": str(source), "kind": "path"}
         )
-        state.setdefault("plugins", []).append(
-            {
+        state.setdefault("plugins", {})[plugin_id] = {
+            "active": {
                 "id": plugin_id,
                 "name": plugin_id,
                 "version": "0.1.0",
@@ -478,14 +479,15 @@ def test_legacy_custom_marketplaces_using_reserved_names_are_isolated(tmp_path: 
                 "command": ["definitely-missing-legacy"],
                 "env": [],
                 "manifest_path": "chavanni-extension.toml",
-            }
-        )
+            },
+            "history": [],
+        }
         # Make the fake installed snapshot path valid only for record validation if needed.
         store.save(state)
     # Also include a genuine legacy bundled official plugin alongside the conflicting custom names.
     state = store.load()
-    state["plugins"].append(
-        {
+    state["plugins"]["mail-fetcher"] = {
+        "active": {
             "id": "mail-fetcher",
             "name": "Mail",
             "version": "0.1.0",
@@ -498,8 +500,9 @@ def test_legacy_custom_marketplaces_using_reserved_names_are_isolated(tmp_path: 
             "command": ["chavanni-mail", "--listen"],
             "env": [],
             "manifest_path": "chavanni-extension.toml",
-        }
-    )
+        },
+        "history": [],
+    }
     store.save(state)
     # Migrate via ensure/list; official refresh uses an isolated cache outside custom namespace.
     mkt.refresh_official_marketplace(store)
@@ -517,7 +520,7 @@ def test_legacy_custom_marketplaces_using_reserved_names_are_isolated(tmp_path: 
     assert mkt.list_marketplaces(store)[0]["status"] == "ready"
     # Installed plugin references moved to the renamed custom marketplaces.
     state = store.load()
-    by_id = {p["id"]: p for p in state["plugins"]}
+    by_id = {pid: bundle["active"] for pid, bundle in state["plugins"].items()}
     assert by_id["custom-a"]["marketplace"] in renamed
     assert by_id["custom-b"]["marketplace"] in renamed
     assert by_id["custom-a"]["marketplace"] != by_id["custom-b"]["marketplace"]

@@ -185,6 +185,14 @@ summary { cursor: pointer; font-weight: 600; }
 .section-title { margin: 20px 0 8px; }
 .section-title:first-child { margin-top: 0; }
 .marketplace-card .source { word-break: break-word; }
+.preview-card { border-color: var(--cv-accent); }
+.diff-list { list-style: none; padding: 0; margin: 4px 0 8px; display: grid; gap: 3px; font-family: var(--cv-font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.diff-list .add { color: var(--cv-gain); }
+.diff-list .remove { color: var(--cv-loss); }
+.history-list { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 6px; }
+.history-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 8px; border: 1px solid var(--cv-rule); border-radius: var(--cv-radius); background: var(--cv-surface-sunken); }
+.history-row .meta { min-width: 0; overflow-wrap: anywhere; }
+.history-row .muted { margin: 2px 0 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 @media (max-width: 720px) {
@@ -265,6 +273,7 @@ summary { cursor: pointer; font-weight: 600; }
     replaceToken: false,
     logId: null,
     logText: "",
+    updatePreview: null,
     wizard: null,
     notice: "",
     error: "",
@@ -727,6 +736,76 @@ summary { cursor: pointer; font-weight: 600; }
       '<div class="form-actions"><button type="button" class="primary" data-action="save-instance" data-id="' + esc(inst.id) + '">Save</button>' +
       '<button type="button" data-action="edit-close">Cancel</button></div></div>';
   }
+  function renderUpdatePreview() {
+    const p = state.updatePreview;
+    if (!p) return "";
+    const target = p.target || {};
+    const current = p.current || {};
+    const manifest = p.manifest || {};
+    const diff = manifest.diff || {};
+    const runner = p.runner || {};
+    const rdiff = runner.diff || {};
+    let body = "";
+    if (p.up_to_date) {
+      body = '<p class="muted">This snapshot is already installed.</p>';
+    } else {
+      const lines = [];
+      const pushPair = (label, item) => {
+        if (!item) return;
+        const added = item.added || [];
+        const removed = item.removed || [];
+        for (const value of added) lines.push('<li class="add">+ ' + esc(label) + ': ' + esc(value) + '</li>');
+        for (const value of removed) lines.push('<li class="remove">- ' + esc(label) + ': ' + esc(value) + '</li>');
+        for (const key of ["type_changed", "changed"]) {
+          for (const value of (item[key] || [])) lines.push('<li>' + esc(label + " " + key.replace("_", " ")) + ': ' + esc(value) + '</li>');
+        }
+      };
+      if (diff.contract) lines.push('<li>contract: ' + esc(diff.contract.from) + ' → ' + esc(diff.contract.to) + '</li>');
+      pushPair("requires", diff.requires);
+      pushPair("scopes", diff.scopes);
+      pushPair("settings", diff.settings);
+      pushPair("actions", diff.actions);
+      pushPair("limits changed", diff.limits);
+      for (const value of (diff.other_changed || [])) lines.push('<li>changed field: ' + esc(value) + '</li>');
+      if (lines.length) {
+        body += '<div class="substep-title">Chavanni manifest changes</div><ul class="diff-list">' + lines.join("") + '</ul>' +
+          '<p class="muted">If scopes, settings, or actions changed, update the connection manifest in Chavanni Settings → Connections after or alongside this update.</p>';
+      } else {
+        body += '<p class="muted">Manifest content is unchanged' + (manifest.version_only ? ' (version-only bump)' : '') + '.</p>';
+      }
+      const rlines = [];
+      if (rdiff.mode) rlines.push('<li>mode: ' + esc(rdiff.mode.from) + ' → ' + esc(rdiff.mode.to) + '</li>');
+      if (rdiff.command) rlines.push('<li>command: <code>' + esc(rdiff.command.from) + '</code> → <code>' + esc(rdiff.command.to) + '</code></li>');
+      for (const value of ((rdiff.env || {}).added || [])) rlines.push('<li class="add">+ env: ' + esc(value) + '</li>');
+      for (const value of ((rdiff.env || {}).removed || [])) rlines.push('<li class="remove">- env: ' + esc(value) + '</li>');
+      if (rdiff.usage) rlines.push('<li>usage: ' + esc(rdiff.usage.from) + ' → ' + esc(rdiff.usage.to) + '</li>');
+      if (rdiff.schema) rlines.push('<li>schema: ' + esc(rdiff.schema.from) + ' → ' + esc(rdiff.schema.to) + '</li>');
+      if (rlines.length) body += '<div class="substep-title">Runner metadata changes</div><ul class="diff-list">' + rlines.join("") + '</ul>';
+      if (p.restart_required) {
+        body += '<p class="muted">Running service instances will restart: ' + esc((p.affected_instances || []).join(", ")) + '.</p>';
+      }
+      if (p.source_changed) body += '<div class="callout warn">Plugin source changed from <code>' + esc(current.marketplace || "") + '</code>' + (current.marketplace_source ? ' (<code>' + esc(current.marketplace_source) + '</code>)' : '') + ' to <code>' + esc(target.marketplace || "") + '</code> (<code>' + esc(target.marketplace_source || "local") + '</code>).</div>';
+      if (p.trust_downgrade) body += '<div class="callout warn">This update lowers trust (the new snapshot is not trusted first-party code). Confirm trust to continue.</div>';
+      else if (p.trust_required) body += '<div class="callout warn">This plugin comes from an untrusted marketplace and executes third-party code.</div>';
+    }
+    const actions = '<button type="button" class="primary" data-action="confirm-upgrade-plugin" data-id="' + esc(p.plugin_id) + '" data-trust="' + (p.trust_required ? "1" : "0") + '"' + (p.up_to_date ? ' disabled' : '') + '>Install update</button>' +
+      '<button type="button" data-action="cancel-update-preview">Cancel</button>';
+    return '<section class="card preview-card"><div class="row"><div><h3>Update preview · ' + esc(target.name || p.plugin_id) + '</h3>' +
+      '<div class="muted">v' + esc(current.version || "not installed") + ' → v' + esc(target.version || "") + ' · ' + esc(target.marketplace || "") + '</div></div></div>' +
+      body + '<div class="form-actions">' + actions + '</div></section>';
+  }
+  function renderPluginHistory(p) {
+    const history = p.history || [];
+    if (!history.length) return "";
+    const rows = history.map((entry) => {
+      const status = entry.activation_status === "failed" ? '<span class="badge err">failed</span>' : '';
+      const source = entry.marketplace_source ? ' · ' + entry.marketplace_source : '';
+      return '<li class="history-row"><div class="meta"><span class="mono">v' + esc(entry.version) + '</span> <span class="muted">' + esc(entry.marketplace || '') + esc(source) + '</span> ' + status +
+        '<div class="muted">' + esc(entry.activated_at || entry.installed_at || '') + (entry.activation_error ? ' · ' + esc(entry.activation_error) : '') + '</div></div>' +
+        '<button type="button" data-action="rollback-plugin" data-id="' + esc(p.id) + '" data-to="' + esc(entry.digest || '') + '" data-version="' + esc(entry.version || '') + '">Roll back</button></li>';
+    }).join("");
+    return '<details><summary>Snapshots & rollback (' + history.length + ' previous)</summary><ul class="history-list">' + rows + '</ul></details>';
+  }
   function renderPluginCard(p, installedGroup) {
     const marks = [];
     if (installedGroup) marks.push('<span class="badge ok">installed v' + esc(p.installed_version) + '</span>');
@@ -740,7 +819,7 @@ summary { cursor: pointer; font-weight: 600; }
       actions = '<button type="button" class="primary" data-action="install-plugin" data-id="' + esc(p.id) + '" data-trust="' + (p.trusted ? "0" : "1") + '">Install</button>';
     } else {
       actions = '<button type="button" class="primary" data-action="setup-plugin" data-id="' + esc(p.id) + '">Set up extension</button>';
-      if (p.upgrade_available) actions += '<button type="button" data-action="upgrade-plugin" data-id="' + esc(p.id) + '" data-trust="' + (p.trusted ? "0" : "1") + '">Upgrade</button>';
+      if (p.upgrade_available) actions += '<button type="button" data-action="preview-plugin-upgrade" data-id="' + esc(p.id) + '">Preview update</button>';
       actions += '<button type="button" class="danger" data-action="uninstall-plugin" data-id="' + esc(p.id) + '">Uninstall</button>';
     }
     return '<article class="card"><div class="row"><div><h3>' + esc(p.name) + ' <span class="mono muted">' + esc(p.id) + '</span> ' + (installedGroup ? '' : '<span class="muted">v' + esc(p.available_version || p.installed_version || '') + '</span>') + '</h3>' +
@@ -749,6 +828,7 @@ summary { cursor: pointer; font-weight: 600; }
       ((p.env || []).length ? '<div class="muted">local env: <code>' + esc((p.env || []).join(", ")) + '</code></div>' : '') +
       (installedGroup && p.used_by ? '<div class="muted">Used by ' + p.used_by + ' extension' + (p.used_by === 1 ? '' : 's') + '</div>' : '') +
       (p.usage ? '<div class="muted">usage: <code>' + esc(p.usage) + '</code></div>' : '') +
+      (installedGroup ? renderPluginHistory(p) : '') +
       '</div><div class="pill-row">' + actions + '</div></div></article>';
   }
   function renderPlugins() {
@@ -762,6 +842,7 @@ summary { cursor: pointer; font-weight: 600; }
       ? available.map((p) => renderPluginCard(p, false)).join("")
       : '<div class="card muted">No other plugins available.</div>';
     return '<div class="row"><div><h2>Plugins</h2><p class="muted">Installed snapshots and plugins available from your marketplaces.</p></div></div>' +
+      renderUpdatePreview() +
       '<h3 class="section-title">Installed (' + installed.length + ')</h3>' + installedHtml +
       '<h3 class="section-title">Available to install (' + available.length + ')</h3>' + availableHtml;
   }
@@ -1070,16 +1151,61 @@ summary { cursor: pointer; font-weight: 600; }
       });
       return;
     }
-    if (action === "install-plugin" || action === "upgrade-plugin") {
+    if (action === "install-plugin") {
       const trust = el.dataset.trust === "1";
       if (trust && !window.confirm("This plugin comes from an untrusted marketplace and will execute code on this machine. Continue?")) return;
       await run(async () => {
-        const endpoint = action === "upgrade-plugin" ? "upgrade" : "install";
-        const res = await api("/api/plugins/" + encodeURIComponent(id) + "/" + endpoint, { method: "POST", body: { trust: trust, upgrade: action === "upgrade-plugin" } });
+        const res = await api("/api/plugins/" + encodeURIComponent(id) + "/install", { method: "POST", body: { trust: trust, upgrade: false } });
+        await refreshCore();
+        if (res.restart_errors && res.restart_errors.length) {
+          state.error = "Plugin installed, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ");
+        } else setNotice("Plugin installed. Use Set up extension to connect it.");
+        render();
+        renderError();
+      });
+      return;
+    }
+    if (action === "preview-plugin-upgrade") {
+      await run(async () => {
+        const p = mergedPlugin(id);
+        let path = "/api/plugins/" + encodeURIComponent(id) + "/preview";
+        if (p && p.marketplace) path += "?marketplace=" + encodeURIComponent(p.marketplace);
+        const preview = await api(path);
+        state.updatePreview = preview;
+        render();
+      });
+      return;
+    }
+    if (action === "cancel-update-preview") {
+      state.updatePreview = null;
+      render();
+      return;
+    }
+    if (action === "confirm-upgrade-plugin") {
+      const trust = el.dataset.trust === "1";
+      if (trust && !window.confirm("This update comes from an untrusted marketplace and will execute code on this machine. Continue?")) return;
+      await run(async () => {
+        const res = await api("/api/plugins/" + encodeURIComponent(id) + "/upgrade", { method: "POST", body: { trust: trust, upgrade: true } });
+        state.updatePreview = null;
         await refreshCore();
         if (res.restart_errors && res.restart_errors.length) {
           state.error = "Plugin updated, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ");
-        } else setNotice("Plugin " + (action === "upgrade-plugin" ? "upgraded" : "installed") + ". Use Set up extension to connect it.");
+        } else setNotice("Plugin upgraded to v" + (res.plugin && res.plugin.version ? res.plugin.version : "") + ".");
+        render();
+        renderError();
+      });
+      return;
+    }
+    if (action === "rollback-plugin") {
+      const version = el.dataset.version || "previous";
+      if (!window.confirm("Roll back plugin to v" + version + "? Running service instances will restart.")) return;
+      await run(async () => {
+        const res = await api("/api/plugins/" + encodeURIComponent(id) + "/rollback", { method: "POST", body: { to: el.dataset.to || undefined } });
+        state.updatePreview = null;
+        await refreshCore();
+        if (res.restart_errors && res.restart_errors.length) {
+          state.error = "Plugin rolled back, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ");
+        } else setNotice("Plugin rolled back to v" + (res.plugin && res.plugin.version ? res.plugin.version : version) + ".");
         render();
         renderError();
       });

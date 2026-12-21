@@ -908,6 +908,18 @@ def test_tool_upgrade_runs_new_snapshot_executable_behavior(tmp_path: Path):
             )
             text = client.get(f"/api/instances/{iid}/logs").json()["text"]
             assert "VERSION-TWO" in text
+            history = client.get("/api/plugins/demo-ext/history").json()["history"]
+            assert [item["version"] for item in history] == ["0.2.0", "0.1.0"]
+            assert [item["is_active"] for item in history] == [True, False]
+            rolled = client.post("/api/plugins/demo-ext/rollback", json={})
+            assert rolled.status_code == 200
+            assert rolled.json()["plugin"]["version"] == "0.1.0"
+            assert client.post(f"/api/instances/{iid}/start", json={}).status_code == 200
+            _wait(
+                lambda: client.get(f"/api/instances/{iid}").json()["runtime"]["status"]
+                == "exited"
+            )
+            assert "VERSION-ONE" in client.get(f"/api/instances/{iid}/logs").json()["text"]
     finally:
         server.stop()
 
@@ -967,7 +979,7 @@ def test_legacy_bundled_command_gives_actionable_upgrade_error(tmp_path: Path):
                 "/api/plugins/demo-ext/install", json={"trust": True}
             ).status_code == 200
             with store.transaction() as state:
-                rec = state["plugins"][0]
+                rec = state["plugins"]["demo-ext"]["active"]
                 rec["bundled"] = True
                 rec["marketplace"] = "bundled"
                 rec.pop("official", None)
@@ -1047,3 +1059,95 @@ def test_runner_ui_reuses_chavanni_design_tokens():
         assert text in UI_HTML
     assert "box-shadow" not in UI_HTML.split("</style>", 1)[0]
     assert "@import" not in UI_HTML
+
+
+def test_service_update_restart_failure_preserves_snapshots_rollback_and_cli_preview(tmp_path: Path, capsys):
+    source = tmp_path / "fail-market"
+    _market_source(
+        source,
+        mode="service",
+        script="import time\nprint('SERVICE-ONE', flush=True)\ntime.sleep(60)\n",
+    )
+    store, server = _start_server(tmp_path)
+    try:
+        with _client(server) as client:
+            assert client.post(
+                "/api/marketplaces", json={"name": "fail", "source": str(source)}
+            ).status_code == 201
+            assert client.post(
+                "/api/plugins/demo-ext/install", json={"trust": True}
+            ).status_code == 200
+            r = client.post(
+                "/api/instances",
+                json={
+                    "name": "Restart Fail",
+                    "plugin_id": "demo-ext",
+                    "chavanni_url": "http://127.0.0.1:8765",
+                    "extension_id": "restart-ext",
+                    "token": "chv_restart_token",
+                },
+            )
+            iid = r.json()["id"]
+            assert client.post(f"/api/instances/{iid}/start", json={}).status_code == 200
+            _wait(
+                lambda: client.get(f"/api/instances/{iid}").json()["runtime"]["status"]
+                == "running"
+            )
+            plugin = source / "extensions" / "demo"
+            (plugin / "plugin.py").write_text("print('SERVICE-TWO', flush=True)\n")
+            (plugin / "chavanni-extension.toml").write_text(
+                'id = "demo-ext"\nversion = "0.2.0"\ncontract = "chavanni/1"\n'
+            )
+            meta = json.loads((plugin / "runner.json").read_text())
+            meta["command"] = ["definitely-missing-runner-command", "--listen"]
+            (plugin / "runner.json").write_text(json.dumps(meta))
+            idx = json.loads((source / "chavanni-marketplace.json").read_text())
+            idx["plugins"][0]["version"] = "0.2.0"
+            (source / "chavanni-marketplace.json").write_text(json.dumps(idx))
+            assert client.post("/api/marketplaces/fail/update", json={}).status_code == 200
+            preview = client.get("/api/plugins/demo-ext/preview?marketplace=fail").json()
+            assert preview["version_changed"] is True
+            assert preview["runner"]["diff"]["command"]["to"][0] == "definitely-missing-runner-command"
+            assert preview["restart_required"] is True
+            assert preview["affected_instances"] == [iid]
+            assert client.get("/api/plugins/demo-ext/history").json()["history"][0]["is_active"] is True
+            failed = client.post(
+                "/api/plugins/demo-ext/upgrade", json={"trust": True}
+            )
+            assert failed.status_code == 200
+            payload = failed.json()
+            assert payload["restart_errors"], payload
+            assert payload["plugin"]["version"] == "0.2.0"
+            assert payload["plugin"]["activation_status"] == "failed"
+            bundle = store.load()["plugins"]["demo-ext"]
+            assert [item["version"] for item in bundle["history"]] == ["0.1.0"]
+            assert (store.home / bundle["history"][0]["path"]).is_dir()
+            assert (store.home / bundle["active"]["path"]).is_dir()
+            history = client.get("/api/plugins/demo-ext/history").json()["history"]
+            assert history[0]["activation_status"] == "failed"
+            rolled = client.post("/api/plugins/demo-ext/rollback", json={})
+            assert rolled.status_code == 200
+            rolled_data = rolled.json()
+            assert rolled_data["plugin"]["version"] == "0.1.0"
+            assert not rolled_data["restart_errors"]
+            assert iid in rolled_data["restarted"]
+            active = store.load()["plugins"]["demo-ext"]["active"]
+            assert active["version"] == "0.1.0" and active["activation_status"] == "ok"
+            assert len(store.load()["plugins"]["demo-ext"]["history"]) == 1
+            assert (store.home / store.load()["plugins"]["demo-ext"]["history"][0]["path"]).is_dir()
+
+            base_args = ["--home", str(store.home), "--port", str(server.port)]
+            capsys.readouterr()
+            assert cli.main(
+                [*base_args, "plugin", "upgrade", "demo-ext", "--dry-run", "--marketplace", "fail"]
+            ) == 0
+            out = capsys.readouterr().out
+            assert "v0.1.0" in out and "v0.2.0" in out
+            assert "definitely-missing-runner-command" in out
+            assert "--dry-run" not in out
+            assert store.load()["plugins"]["demo-ext"]["active"]["version"] == "0.1.0"
+            assert cli.main([*base_args, "plugin", "history", "demo-ext"]) == 0
+            out = capsys.readouterr().out
+            assert "active" in out and "previous" in out and "0.2.0" in out
+    finally:
+        server.stop()

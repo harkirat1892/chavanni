@@ -15,7 +15,8 @@ from typing import Any
 
 from chavanni_runner.config import OFFICIAL_MARKETPLACE_NAME
 
-STATE_SCHEMA = "chavanni-runner-state/1"
+STATE_SCHEMA = "chavanni-runner-state/2"
+LEGACY_STATE_SCHEMA = "chavanni-runner-state/1"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
@@ -109,7 +110,7 @@ class RunnerStore:
             "schema": STATE_SCHEMA,
             "official_marketplace": None,
             "marketplaces": [],
-            "plugins": [],
+            "plugins": {},
             "instances": [],
         }
 
@@ -128,7 +129,8 @@ class RunnerStore:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, UnicodeError) as exc:
             raise RunnerError(f"Runner state is unreadable: {exc}") from exc
-        if not isinstance(data, dict) or data.get("schema") != STATE_SCHEMA:
+        schema = data.get("schema") if isinstance(data, dict) else None
+        if schema not in (STATE_SCHEMA, LEGACY_STATE_SCHEMA):
             raise RunnerError("Runner state file has an unsupported format.")
         state = self._default_state()
         official = data.get("official_marketplace")
@@ -147,7 +149,7 @@ class RunnerStore:
             if error is not None and not isinstance(error, str):
                 raise RunnerError("Runner official marketplace error is malformed.")
             state["official_marketplace"] = dict(official)
-        for key in ("marketplaces", "plugins", "instances"):
+        for key in ("marketplaces", "instances"):
             value = data.get(key, [])
             if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
                 raise RunnerError(f"Runner state {key} must be a list of objects.")
@@ -155,25 +157,72 @@ class RunnerStore:
         for rec in state["marketplaces"]:
             if not isinstance(rec.get("name"), str) or not isinstance(rec.get("source"), str):
                 raise RunnerError("Runner state has a malformed marketplace record.")
-        for rec in state["plugins"]:
-            for field in ("id", "version", "digest", "path", "marketplace", "mode"):
-                if not isinstance(rec.get(field), str) or not rec.get(field):
-                    raise RunnerError("Runner state has a malformed installed plugin record.")
-            # Pre-release legacy bundled installs were genuine first-party; migrate them to
-            # the official source identity while preserving snapshots and instances.
-            if rec.get("bundled") is True or rec.get("marketplace") == "bundled":
-                rec["marketplace"] = OFFICIAL_MARKETPLACE_NAME
-                rec["official"] = True
-                rec["trusted"] = True
-                rec["migrated_from_bundled"] = True
-                rec.pop("bundled", None)
-            else:
-                rec["official"] = bool(rec.get("official") is True)
-                rec["trusted"] = bool(rec.get("official") and rec.get("trusted") is True)
+        raw_plugins = data.get("plugins", {} if schema == STATE_SCHEMA else [])
+        bundles: dict[str, dict[str, Any]] = {}
+        if schema == LEGACY_STATE_SCHEMA:
+            if not isinstance(raw_plugins, list) or not all(
+                isinstance(x, dict) for x in raw_plugins
+            ):
+                raise RunnerError("Runner state plugins must be a list of objects.")
+            for rec in raw_plugins:
+                normalized = self._normalize_plugin_record(rec)
+                pid = normalized["id"]
+                if pid in bundles:
+                    raise RunnerError("Runner state has duplicate installed plugin records.")
+                bundles[pid] = {"active": normalized, "history": []}
+        else:
+            if not isinstance(raw_plugins, dict):
+                raise RunnerError("Runner state plugins must be an object of plugin bundles.")
+            for pid, bundle in raw_plugins.items():
+                if (
+                    not isinstance(pid, str)
+                    or not pid
+                    or not isinstance(bundle, dict)
+                    or not isinstance(bundle.get("active"), dict)
+                ):
+                    raise RunnerError("Runner state has a malformed installed plugin bundle.")
+                active = self._normalize_plugin_record(bundle["active"], plugin_id=pid)
+                raw_history = bundle.get("history", [])
+                if not isinstance(raw_history, list) or not all(
+                    isinstance(x, dict) for x in raw_history
+                ):
+                    raise RunnerError("Runner state has malformed plugin history.")
+                history = [
+                    self._normalize_plugin_record(item, plugin_id=pid)
+                    for item in raw_history
+                ]
+                bundles[pid] = {"active": active, "history": history}
+        state["plugins"] = bundles
         for rec in state["instances"]:
             if not isinstance(rec.get("id"), str) or not isinstance(rec.get("plugin_id"), str):
                 raise RunnerError("Runner state has a malformed instance record.")
         return state
+
+    def _normalize_plugin_record(
+        self, rec: object, *, plugin_id: str | None = None
+    ) -> dict[str, Any]:
+        if not isinstance(rec, dict):
+            raise RunnerError("Runner state has a malformed installed plugin record.")
+        for field in ("id", "version", "digest", "path", "marketplace", "mode"):
+            if not isinstance(rec.get(field), str) or not rec.get(field):
+                raise RunnerError("Runner state has a malformed installed plugin record.")
+        if plugin_id is not None and rec["id"] != plugin_id:
+            raise RunnerError("Runner state plugin bundle id does not match its key.")
+        normalized = dict(rec)
+        # Pre-release legacy bundled installs were genuine first-party; migrate them to
+        # the official source identity while preserving snapshots and instances.
+        if normalized.get("bundled") is True or normalized.get("marketplace") == "bundled":
+            normalized["marketplace"] = OFFICIAL_MARKETPLACE_NAME
+            normalized["official"] = True
+            normalized["trusted"] = True
+            normalized["migrated_from_bundled"] = True
+            normalized.pop("bundled", None)
+        else:
+            normalized["official"] = bool(normalized.get("official") is True)
+            normalized["trusted"] = bool(
+                normalized.get("official") and normalized.get("trusted") is True
+            )
+        return normalized
 
     def save(self, state: dict[str, Any]) -> None:
         with self._file_lock():

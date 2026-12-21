@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -150,6 +151,93 @@ def _cmd_marketplace(args: argparse.Namespace) -> int:
     raise RunnerError("Unknown marketplace action.")
 
 
+
+def _print_preview(data: dict[str, Any]) -> None:
+    current = data.get("current")
+    target = data.get("target") or {}
+    print(
+        f"Plugin {data.get('plugin_id')}: "
+        + (f"v{current.get('version')} -> " if current else "")
+        + f"v{target.get('version')}"
+    )
+    print(
+        f"  Source: {target.get('marketplace')} ({target.get('marketplace_source') or 'local'})"
+        + (" — changed" if data.get("source_changed") else "")
+    )
+    trust = "trusted" if target.get("trusted") else "untrusted (confirmation required)"
+    if data.get("trust_downgrade"):
+        trust += " — trust downgrade"
+    elif data.get("trust_changed"):
+        trust += " — trust changed"
+    print(f"  Trust: {trust}")
+    if data.get("up_to_date"):
+        print("  Already at this snapshot.")
+        return
+    manifest = data.get("manifest") or {}
+    diff = manifest.get("diff") or {}
+    if manifest.get("changed"):
+        print("  Manifest changes (update Chavanni connection manifest when needed):")
+        if diff.get("contract"):
+            print(
+                f"    contract: {diff['contract'].get('from')} -> "
+                f"{diff['contract'].get('to')}"
+            )
+        for label, key in (("requires", "requires"), ("scopes", "scopes")):
+            item = diff.get(key) or {}
+            if item.get("added"):
+                print(f"    + {label}: {', '.join(item['added'])}")
+            if item.get("removed"):
+                print(f"    - {label}: {', '.join(item['removed'])}")
+        settings = diff.get("settings") or {}
+        for label, key in (
+            ("settings added", "added"),
+            ("settings removed", "removed"),
+            ("settings type changed", "type_changed"),
+            ("settings changed", "changed"),
+        ):
+            if settings.get(key):
+                print(f"    {label}: {', '.join(settings[key])}")
+        actions = diff.get("actions") or {}
+        for label, key in (
+            ("actions added", "added"),
+            ("actions removed", "removed"),
+            ("actions changed", "changed"),
+        ):
+            if actions.get(key):
+                print(f"    {label}: {', '.join(actions[key])}")
+        limits = (diff.get("limits") or {}).get("changed") or []
+        if limits:
+            print(f"    limits changed: {', '.join(limits)}")
+        if diff.get("other_changed"):
+            print(f"    other fields changed: {', '.join(diff['other_changed'])}")
+    elif manifest.get("version_only"):
+        print("  Manifest content is unchanged (version-only bump).")
+    runner = data.get("runner") or {}
+    rdiff = runner.get("diff") or {}
+    if runner.get("changed"):
+        print("  Runner metadata changes:")
+        if rdiff.get("mode"):
+            print(f"    mode: {rdiff['mode'].get('from')} -> {rdiff['mode'].get('to')}")
+        if rdiff.get("command"):
+            print(f"    command: {rdiff['command'].get('from')} -> {rdiff['command'].get('to')}")
+        env = rdiff.get("env") or {}
+        if env.get("added"):
+            print(f"    env added: {', '.join(env['added'])}")
+        if env.get("removed"):
+            print(f"    env removed: {', '.join(env['removed'])}")
+        if rdiff.get("usage"):
+            print(f"    usage: {rdiff['usage'].get('from')} -> {rdiff['usage'].get('to')}")
+        if rdiff.get("schema"):
+            print(f"    schema: {rdiff['schema'].get('from')} -> {rdiff['schema'].get('to')}")
+    if data.get("restart_required"):
+        print(
+            "  Restart affected running service instances: "
+            + ", ".join(data.get("affected_instances") or [])
+        )
+    else:
+        print("  No running service instances need restart.")
+
+
 def _cmd_plugin(args: argparse.Namespace) -> int:
     if args.action == "manifest":
         data = _request(args, "GET", "/api/plugins")
@@ -166,6 +254,16 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
         if not text:
             raise RunnerError(f"Plugin '{args.id}' has no manifest available.")
         print(text, end="")
+        return 0
+    if args.action == "history":
+        data = _request(args, "GET", f"/api/plugins/{args.id}/history")
+        for entry in data.get("history", []):
+            marker = "active" if entry.get("is_active") else "previous"
+            print(
+                f"{entry.get('version')}\t{str(entry.get('digest'))[:12]}\t"
+                f"{entry.get('marketplace')}\t{entry.get('activation_status') or ''}\t"
+                f"{marker}\t{entry.get('activated_at') or entry.get('installed_at') or ''}"
+            )
         return 0
     if args.action == "list":
         data = _request(args, "GET", "/api/plugins")
@@ -185,6 +283,12 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
                 print(f"    usage: {item['usage']}")
         return 0
     if args.action in ("install", "upgrade"):
+        if getattr(args, "dry_run", False):
+            path = f"/api/plugins/{args.id}/preview"
+            if args.marketplace:
+                path += "?marketplace=" + quote(args.marketplace)
+            _print_preview(_request(args, "GET", path))
+            return 0
         body: dict[str, Any] = {"trust": bool(args.trust), "upgrade": args.action == "upgrade"}
         if args.marketplace:
             body["marketplace"] = args.marketplace
@@ -201,7 +305,27 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
             raise RunnerError(
-                "Plugin upgraded, but one or more running instances could not restart; "
+                "Plugin updated, but one or more running instances could not restart; "
+                "check their logs and restore/roll back the plugin if needed."
+            )
+        return 0
+    if args.action == "rollback":
+        body: dict[str, Any] = {}
+        if getattr(args, "to", None):
+            body["to"] = args.to
+        data = _request(args, "POST", f"/api/plugins/{args.id}/rollback", body)
+        print(f"Rolled back plugin {data['plugin']['id']} to {data['plugin']['version']}.")
+        if data.get("restarted"):
+            print("Restarted: " + ", ".join(data["restarted"]))
+        errors = data.get("restart_errors") or []
+        if errors:
+            for item in errors:
+                print(
+                    f"Restart failed for {item.get('id')}: {item.get('error')}",
+                    file=sys.stderr,
+                )
+            raise RunnerError(
+                "Plugin rolled back, but one or more running instances could not restart; "
                 "check their logs and restart them."
             )
         return 0
@@ -324,10 +448,20 @@ def main(argv: list[str] | None = None) -> int:
         p_inst.add_argument("id")
         p_inst.add_argument("--marketplace")
         p_inst.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Show the update preview without installing or switching snapshots",
+        )
+        p_inst.add_argument(
             "--trust",
             action="store_true",
             help="Confirm trust for external marketplace plugins that execute third-party code",
         )
+    p_history = plug_sub.add_parser("history", help="List active and retained plugin snapshots")
+    p_history.add_argument("id")
+    p_rollback = plug_sub.add_parser("rollback", help="Roll back to a retained plugin snapshot")
+    p_rollback.add_argument("id")
+    p_rollback.add_argument("--to", help="Version or digest to restore (default: previous snapshot)")
     p_uninst = plug_sub.add_parser("uninstall")
     p_uninst.add_argument("id")
     p_plug.set_defaults(func=_cmd_plugin)

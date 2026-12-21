@@ -519,22 +519,63 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send(404, {"error": "Not found."})
 
+    def _restart_plugin_services(self, plugin_id: str) -> tuple[list[str], list[dict[str, str]]]:
+        store = self.daemon.store
+        sup = self.daemon.supervisor
+        restarted: list[str] = []
+        errors: list[dict[str, str]] = []
+        with self.daemon.lifecycle_lock:
+            for inst in instances.list_instances(store):
+                if inst.get("plugin_id") != plugin_id or inst.get("plugin_mode") != "service":
+                    continue
+                try:
+                    if sup.status(inst["id"]).get("desired_state") == "running":
+                        sup.restart(inst["id"])
+                        restarted.append(inst["id"])
+                except RunnerError as exc:
+                    errors.append({"id": inst["id"], "error": str(exc)})
+        return restarted, errors
+
     def _handle_plugins(
         self, method: str, rest: list[str], query: dict[str, list[str]]
     ) -> None:
         store = self.daemon.store
-        sup = self.daemon.supervisor
         if not rest and method == "GET":
             installed = []
             for rec in mkt.installed_plugins(store):
-                item = {k: v for k, v in rec.items() if k not in ("path", "absolute_path")}
+                item = {
+                    k: v
+                    for k, v in rec.items()
+                    if k not in ("path", "absolute_path")
+                }
                 item["manifest_toml"] = instances.plugin_manifest_toml(store, rec)
+                history = [
+                    {
+                        k: v
+                        for k, v in entry.items()
+                        if k not in ("path", "absolute_path")
+                    }
+                    for entry in mkt.plugin_history(store, rec["id"])
+                    if not entry.get("is_active")
+                ]
+                item["history"] = history
                 installed.append(item)
             self._send(200, {"available": mkt.list_plugins(store), "installed": installed})
             return
         if len(rest) == 1 and method == "DELETE":
             mkt.uninstall_plugin(store, rest[0])
             self._send(200, {"ok": True, "id": rest[0]})
+            return
+        if len(rest) == 2 and method == "GET" and rest[1] == "history":
+            entries = [
+                {k: v for k, v in entry.items() if k not in ("path", "absolute_path")}
+                for entry in mkt.plugin_history(store, rest[0])
+            ]
+            self._send(200, {"plugin_id": rest[0], "history": entries})
+            return
+        if len(rest) == 2 and method == "GET" and rest[1] == "preview":
+            marketplace = (query.get("marketplace") or [None])[0]
+            self._send(200, mkt.plugin_update_preview(store, rest[0], marketplace=marketplace))
             return
         if len(rest) == 2 and method == "POST" and rest[1] in ("install", "upgrade"):
             body = self._read_json()
@@ -548,25 +589,45 @@ class _Handler(BaseHTTPRequestHandler):
                 trust_external=trust,
                 upgrade=upgrade,
             )
-            # If an upgraded service plugin has running instances, restart them to load new code.
             restarted: list[str] = []
             restart_errors: list[dict[str, str]] = []
             if upgrade:
-                with self.daemon.lifecycle_lock:
-                    for inst in instances.list_instances(store):
-                        if (
-                            inst.get("plugin_id") == rec["id"]
-                            and inst.get("plugin_mode") == "service"
-                        ):
-                            try:
-                                if sup.status(inst["id"]).get("desired_state") == "running":
-                                    sup.restart(inst["id"])
-                                    restarted.append(inst["id"])
-                            except RunnerError as exc:
-                                restart_errors.append(
-                                    {"id": inst["id"], "error": str(exc)}
-                                )
-            public = {k: v for k, v in rec.items() if k not in ("path",)}
+                restarted, restart_errors = self._restart_plugin_services(rec["id"])
+                error_text = "; ".join(
+                    f"{item['id']}: {item['error']}" for item in restart_errors
+                )
+                mkt.finalize_plugin_activation(
+                    store, rec["id"], error=error_text or None
+                )
+            else:
+                mkt.finalize_plugin_activation(store, rec["id"])
+            public = {
+                k: v
+                for k, v in mkt.get_installed_plugin(store, rec["id"]).items()
+                if k not in ("path", "absolute_path")
+            }
+            self._send(
+                200,
+                {
+                    "plugin": public,
+                    "restarted": restarted,
+                    "restart_errors": restart_errors,
+                },
+            )
+            return
+        if len(rest) == 2 and method == "POST" and rest[1] == "rollback":
+            body = self._read_json()
+            rec = mkt.rollback_plugin(store, rest[0], to=body.get("to"))
+            restarted, restart_errors = self._restart_plugin_services(rec["id"])
+            error_text = "; ".join(
+                f"{item['id']}: {item['error']}" for item in restart_errors
+            )
+            mkt.finalize_plugin_activation(store, rec["id"], error=error_text or None)
+            public = {
+                k: v
+                for k, v in mkt.get_installed_plugin(store, rec["id"]).items()
+                if k not in ("path", "absolute_path")
+            }
             self._send(
                 200,
                 {
