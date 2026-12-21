@@ -334,6 +334,11 @@ def test_manifest_required_settings_change_is_reported() -> None:
     assert diff["diff"]["settings"]["required_added"] == ["x"]
     assert diff["diff"]["settings"]["required_removed"] == []
     assert any("required" in warning.lower() for warning in diff["warnings"])
+    from chavanni.core.extensions.manifest import validate_settings_values
+
+    with pytest.raises(ManifestError, match="required"):
+        validate_settings_values(second.settings_schema, {})
+    assert validate_settings_values(second.settings_schema, {"x": "ok"}) == {"x": "ok"}
 
 
 def test_legacy_manifest_without_requires_can_reconnect_and_add_instance(world: World) -> None:
@@ -364,12 +369,13 @@ def test_legacy_manifest_without_requires_can_reconnect_and_add_instance(world: 
             ).fetchone()["manifest_json"]
         )
     )
-    # Adding an instance from the same manifest revision must not be treated as a change.
+    explicit_empty = 'requires = []\n' + no_requires
+    # Adding an instance with an explicit empty requires list is semantically unchanged.
     added = client.post(
         "/api/settings/extensions",
         json={
             "name": "Second instance",
-            "manifest_toml": no_requires,
+            "manifest_toml": explicit_empty,
             "new_instance": True,
             "trust_level": "review",
         },
@@ -378,13 +384,13 @@ def test_legacy_manifest_without_requires_can_reconnect_and_add_instance(world: 
     assert added.status_code == 200, added.text
     assert added.json()["extension"]["id"] != ext_id
 
-    # Revoke and reconnect the original primary instance with the same manifest.
+    # Revoke and reconnect the original primary instance with the same manifest revision.
     assert client.delete(f"/api/settings/extensions/{ext_id}", headers=ORIGIN).status_code == 200
     reconnected = client.post(
         "/api/settings/extensions",
         json={
             "name": "Reconnected",
-            "manifest_toml": no_requires,
+            "manifest_toml": explicit_empty,
             "reconnect_id": ext_id,
             "trust_level": "review",
         },

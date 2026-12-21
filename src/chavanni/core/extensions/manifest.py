@@ -312,6 +312,9 @@ def validate_settings_values(
     for key, spec in props.items():
         if key not in merged and "default" in spec:
             merged[key] = spec["default"]
+    for key in schema.get("required") or []:
+        if isinstance(key, str) and key not in merged:
+            raise ManifestError(f"Setting '{key}' is required.")
     return {k: merged[k] for k in props if k in merged}
 
 
@@ -356,15 +359,25 @@ def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _manifest_comparison_view(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(manifest)
+    requires = manifest_requires(manifest)
+    out["requires"] = requires
+    raw = out.get("raw")
+    if isinstance(raw, Mapping):
+        raw_copy = dict(raw)
+        raw_copy["requires"] = requires
+        out["raw"] = raw_copy
+    return out
+
+
 def manifests_equal(left: object, right: object) -> bool:
     """Compare stored/parsed manifests while normalizing legacy missing `requires`."""
     if not isinstance(left, Mapping) or not isinstance(right, Mapping):
         return left == right
-    left_norm = dict(left)
-    right_norm = dict(right)
-    left_norm["requires"] = manifest_requires(left)
-    right_norm["requires"] = manifest_requires(right)
-    return _canonical_json(left_norm) == _canonical_json(right_norm)
+    return _canonical_json(_manifest_comparison_view(left)) == _canonical_json(
+        _manifest_comparison_view(right)
+    )
 
 
 def _setting_properties(manifest: Mapping[str, Any]) -> Mapping[str, Any]:
