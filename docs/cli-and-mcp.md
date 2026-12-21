@@ -66,8 +66,10 @@ visible people.
   PAN restriction; limited tokens cannot read/request other PANs and report scope `"Selected PANs"`. `mcp
   --http` defaults to `127.0.0.1`; put a TLS proxy in front if exposing it.
 
-Create/list tokens in **Settings → Connections** or `chavanni mcp-token`. Extension tokens use the same
-Connections UI; see [Extensions](extensions.md). Logs mask tokens to `chv_***`.
+Create/list tokens in **Settings → Connections → AI assistants (MCP) → Create assistant token** (or
+`chavanni mcp-token`). Tokens work on `/mcp` with `Authorization: Bearer ...`; client snippets are under
+**Show MCP client setup**. Extension tokens use the same Connections UI; see [Extensions](extensions.md). Logs
+mask tokens to `chv_***`.
 
 ### Write tools
 

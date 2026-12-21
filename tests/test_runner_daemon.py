@@ -578,8 +578,11 @@ def test_local_ui_shell_has_nonce_csp_no_token_and_host_guard(tmp_path: Path):
             assert '__NONCE__' not in r.text and match.group(1) in r.text
             assert server.token not in r.text
             assert "Chavanni Runner" in r.text and "Add extension" in r.text
-            assert "Paste setup from Chavanni" in r.text and "Extensions" in r.text
+            assert "Paste connection setup from Chavanni" in r.text and "Extensions" in r.text
             assert "Set up extension" in r.text and "I trust " in r.text
+            assert "Connection details received from Chavanni" in r.text
+            assert "replace connection setup" not in r.text.lower() or "Replace connection setup" in r.text
+            assert "clear-setup" in r.text and "flashButton" in r.text
             assert "aria-current" in r.text and "wizard-step" in r.text
             assert "style=" not in r.text and "[hidden]" in r.text
             for css_class in (

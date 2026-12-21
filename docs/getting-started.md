@@ -136,7 +136,7 @@ the background; if it is **pending** or errors, use **Marketplaces → Refresh**
 
 1. In the runner open **Extensions → Add extension**.
 2. **Step 1:** choose a plugin; the runner installs its snapshot if needed (untrusted marketplace plugins require a trust checkbox).
-3. **Step 2:** open Chavanni **Settings → Connections** from the link, paste the displayed manifest into **Add an extension or script**, approve scopes, click **Copy runner setup**, and paste it into **Paste setup from Chavanni** (or enter extension ID and token manually).
+3. **Step 2:** open Chavanni **Settings → Connections → Add connection → Extension from manifest**, paste the displayed manifest, approve scopes, then click **Copy runner setup** in the success panel and paste the single setup block into the runner. The URL, extension ID and token then appear as read-only fields (token hidden); **Replace connection setup** lets you paste another.
 4. **Step 3:** name the extension, enter any declared secret environment variables/working folder, and save/start.
 5. `auto_check_minutes` defaults to `0` (off); enable per extension in Connections.
 

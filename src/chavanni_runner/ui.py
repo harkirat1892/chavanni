@@ -133,6 +133,11 @@ nav#tabs { display: grid; gap: 4px; }
 .error-banner { background: var(--cv-error-soft); color: var(--cv-error); border: 1px solid var(--cv-error); padding: 9px 11px; border-radius: var(--cv-radius); margin-bottom: 12px; white-space: pre-wrap; }
 .callout { background: var(--cv-surface-sunken); border: 1px solid var(--cv-rule); border-left: 3px solid var(--cv-gold); border-radius: var(--cv-radius); padding: 9px 11px; margin: 8px 0 12px; font-size: 12.5px; }
 .callout.warn { border-left-color: var(--cv-warning); }
+.connection-readonly { margin-top: 8px; }
+.connection-readonly dl { display: grid; grid-template-columns: minmax(120px, auto) minmax(0, 1fr); gap: 6px 12px; margin: 6px 0 10px; font-size: 12.5px; }
+.connection-readonly dt { font-family: var(--cv-font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--cv-ink-muted); }
+.connection-readonly dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+button.copied { border-color: var(--cv-gain); color: var(--cv-gain); background: var(--cv-gain-soft); }
 .field-error { color: var(--cv-loss); font-size: 12px; margin-top: 3px; }
 .field-hint { color: var(--cv-ink-muted); font-size: 12px; margin: 4px 0 8px; }
 .form-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
@@ -616,11 +621,13 @@ summary { cursor: pointer; font-weight: 600; }
       '<button type="button" class="primary" data-action="wizard-next"' + (canContinue ? '' : ' disabled') + '>' + esc(label) + '</button></div>';
     return html;
   }
+  function wizardHasConnection(w) {
+    return Boolean(w && w.draft.chavanni_url && w.draft.extension_id && w.draft.token);
+  }
   function renderWizardStep2(plugin) {
     const w = state.wizard;
     const d = w.draft;
     const err = w.errors || {};
-    const connUrl = chavanniConnectionsUrl(d.chavanni_url);
     const existing = plugin ? state.instances.filter((x) => x.plugin_id === plugin.id).length : 0;
     const summary = manifestSummary(plugin ? plugin.manifest_toml : "");
     const manifest = plugin ? plugin.manifest_toml : "";
@@ -631,34 +638,38 @@ summary { cursor: pointer; font-weight: 600; }
     if (existing > 0) {
       guide += '<div class="callout"><strong>Already connected?</strong> This plugin is used by ' + existing + ' extension' + (existing === 1 ? '' : 's') +
         '. In Chavanni <strong>Settings → Connections</strong>, open the existing <strong>' + esc(plugin ? plugin.name : '') +
-        '</strong> entry and choose <strong>Add instance</strong> for another copy; then click <strong>Copy runner setup</strong> and paste it into 2.3 below. ' +
+        '</strong> connection (under Extensions, choose <strong>Manage</strong> if its details are closed) and choose <strong>Add instance</strong> for another copy; then click <strong>Copy runner setup</strong> in the success panel and paste it in 2.2 below. ' +
         'For a first connection, use the manifest below.</div>' +
         '<details><summary>First connection? Copy the manifest</summary>' + manifestHtml + '</details>';
     } else {
-      guide += '<p class="muted">In Chavanni open <strong>Settings → Connections</strong> and choose <strong>Add an extension or script</strong>. Paste this manifest, approve the scopes, create the connection, then click <strong>Copy runner setup</strong>.</p>' + manifestHtml;
+      guide += '<p class="muted">In Chavanni open <strong>Settings → Connections</strong>, choose <strong>Add connection → Extension from manifest</strong>, and paste this manifest. Approve the scopes, create the connection, then click <strong>Copy runner setup</strong> in the success panel.</p>' + manifestHtml;
     }
     const approvals = [];
     if (summary.scopes.length) approvals.push("scopes: " + summary.scopes.join(", "));
     if (summary.actions.length) approvals.push("actions: " + summary.actions.join(", "));
-    return '<div class="substep"><div class="substep-title">2.1 Chavanni URL</div>' +
-      '<label><span>Where Chavanni is running</span><input id="w-url" data-wizard-field="chavanni_url" value="' + esc(d.chavanni_url) + '" placeholder="http://127.0.0.1:8765" aria-invalid="' + (err.chavanni_url ? 'true' : 'false') + '" aria-describedby="w-url-hint' + (err.chavanni_url ? ' w-url-error' : '') + '"></label>' +
-      '<div class="field-hint" id="w-url-hint">Use the URL you open Chavanni in the browser (loopback or your HTTPS domain).' +
-      (connUrl ? ' <a id="open-chavanni-link" href="' + esc(connUrl) + '" target="_blank" rel="noopener noreferrer">Open Chavanni Connections</a>' : ' <span id="open-chavanni-link"></span>') + '</div>' +
-      (err.chavanni_url ? '<div class="field-error" id="w-url-error">' + esc(err.chavanni_url) + '</div>' : '') +
-      '</div>' +
-      '<div class="substep"><div class="substep-title">2.2 Add the manifest in Chavanni</div>' + guide +
+    const received = wizardHasConnection(w);
+    let connectionBlock = "";
+    if (!received) {
+      connectionBlock = '<label><span>Paste runner setup from Chavanni</span><textarea id="setup-paste" data-setup-paste rows="4" aria-invalid="' + (err.setup ? 'true' : 'false') + '"' + (err.setup ? ' aria-describedby="w-setup-error"' : '') + ' placeholder=\'export CHAVANNI_URL="..."&#10;export CHAVANNI_EXTENSION_ID="..."&#10;export CHAVANNI_TOKEN="..."\'></textarea></label>' +
+        '<div class="field-hint">Click <strong>Copy runner setup</strong> in Chavanni and paste the whole block here. The runner reads the URL, extension ID and token from it; the token is kept only in memory and is never shown in the page.</div>' +
+        (err.setup ? '<div class="field-error" id="w-setup-error">' + esc(err.setup) + '</div>' : '');
+    } else {
+      const connUrl = chavanniConnectionsUrl(d.chavanni_url);
+      connectionBlock = '<div class="callout"><strong>Connection details received from Chavanni.</strong> These values are read-only because they came from the pasted setup.</div>' +
+        '<div class="connection-readonly"><dl>' +
+        '<dt>Chavanni URL</dt><dd><code>' + esc(d.chavanni_url) + '</code></dd>' +
+        '<dt>Extension ID</dt><dd><code>' + esc(d.extension_id) + '</code></dd>' +
+        '<dt>Extension token</dt><dd><span class="badge ok">received · hidden</span></dd>' +
+        '</dl></div>' +
+        '<div class="pill-row">' +
+        (connUrl ? '<a href="' + esc(connUrl) + '" target="_blank" rel="noopener noreferrer">Open Chavanni Connections</a>' : '') +
+        '<button type="button" data-action="clear-setup">Replace connection setup</button></div>';
+    }
+    return '<div class="substep"><div class="substep-title">2.1 Add the manifest in Chavanni</div>' + guide +
       (approvals.length ? '<p class="approval-summary"><strong>Chavanni will ask you to approve:</strong> ' + esc(approvals.join(" · ")) + '</p>' : '') +
       '</div>' +
-      '<div class="substep"><div class="substep-title">2.3 Paste the connection details</div>' +
-      '<label><span>Paste setup from Chavanni (fastest)</span><textarea id="setup-paste" data-setup-paste rows="3" placeholder=\'export CHAVANNI_URL="..."&#10;export CHAVANNI_EXTENSION_ID="..."&#10;export CHAVANNI_TOKEN="..."\'></textarea></label>' +
-      '<div class="field-hint">In Chavanni, click <strong>Copy runner setup</strong> after creating the connection, then paste it here. It fills the fields below without exposing the token in the page.</div>' +
-      (w.urlNotice ? '<div class="callout warn" role="status">' + esc(w.urlNotice) + '</div>' : '') +
-      '<div class="grid2">' +
-      '<label><span>Extension ID</span><input id="w-extension-id" data-wizard-field="extension_id" value="' + esc(d.extension_id) + '" placeholder="e.g. mail-fetcher" autocomplete="off" spellcheck="false" aria-invalid="' + (err.extension_id ? 'true' : 'false') + '"' + (err.extension_id ? ' aria-describedby="w-ext-error"' : '') + '></label>' +
-      '<label><span>Extension token</span><input id="w-token" type="password" data-wizard-field="token" autocomplete="off" spellcheck="false" placeholder="' + (d.token ? 'Token saved in memory — paste to replace' : 'chv_...') + '" aria-invalid="' + (err.token ? 'true' : 'false') + '"' + (err.token ? ' aria-describedby="w-token-error"' : '') + '></label>' +
-      '</div>' +
-      (err.extension_id ? '<div class="field-error" id="w-ext-error">' + esc(err.extension_id) + '</div>' : '') +
-      (err.token ? '<div class="field-error" id="w-token-error">' + esc(err.token) + '</div>' : '') +
+      '<div class="substep"><div class="substep-title">2.2 Paste connection setup from Chavanni</div>' +
+      connectionBlock +
       '</div>' +
       '<div class="form-actions"><button type="button" data-action="wizard-cancel">Cancel</button>' +
       '<button type="button" data-action="wizard-back">Back</button>' +
@@ -787,25 +798,7 @@ summary { cursor: pointer; font-weight: 600; }
     renderNotice();
     renderWizardBusy();
   }
-  function updateChavanniLink() {
-    const w = state.wizard;
-    if (!w || w.step !== 2) return;
-    const link = document.getElementById("open-chavanni-link");
-    if (!link) return;
-    const url = chavanniConnectionsUrl(w.draft.chavanni_url);
-    if (link.tagName === "A") {
-      if (url) link.href = url;
-      else link.replaceWith(Object.assign(document.createElement("span"), { id: "open-chavanni-link", textContent: "" }));
-    } else if (url) {
-      const a = document.createElement("a");
-      a.id = "open-chavanni-link";
-      a.href = url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = "Open Chavanni Connections";
-      link.replaceWith(a);
-    }
-  }
+
   function openWizard(pluginId, forcedStep) {
     state.editingId = null; state.editDraft = null; state.logId = null; state.error = "";
     const id = pluginId || "";
@@ -814,7 +807,7 @@ summary { cursor: pointer; font-weight: 600; }
     state.wizard = {
       step: step, pluginId: id, trust: false, error: "", urlNotice: "", errors: {}, busyLabel: "",
       draft: {
-        chavanni_url: "http://127.0.0.1:8765", extension_id: "", token: "",
+        chavanni_url: "", extension_id: "", token: "",
         name: plugin ? plugin.name : "", workdir: "", env: {}, start: true,
       },
     };
@@ -845,8 +838,7 @@ summary { cursor: pointer; font-weight: 600; }
     const defaultName = plugin ? (plugin.installed ? plugin.name : "") : "";
     return Boolean(
       d.extension_id || d.token || d.workdir || Object.values(d.env || {}).some(Boolean) ||
-      (d.name && d.name !== defaultName) ||
-      (d.chavanni_url && d.chavanni_url !== "http://127.0.0.1:8765")
+      (d.name && d.name !== defaultName) || d.chavanni_url
     );
   }
   function cancelWizard() {
@@ -861,9 +853,11 @@ summary { cursor: pointer; font-weight: 600; }
     const d = w.draft;
     const errors = {};
     if (w.step === 2) {
-      if (!validHttpUrl(d.chavanni_url)) errors.chavanni_url = "Enter a valid http:// or https:// Chavanni URL.";
-      if (!d.extension_id.trim()) errors.extension_id = "Paste the extension ID from Chavanni Connections.";
-      if (!d.token.trim()) errors.token = "Paste the extension token from Chavanni Connections.";
+      if (!wizardHasConnection(w)) {
+        errors.setup = "Paste the complete runner setup from Chavanni Connections (URL, extension ID and token).";
+      } else if (!validHttpUrl(d.chavanni_url)) {
+        errors.setup = "The pasted Chavanni URL is not a valid http:// or https:// URL.";
+      }
     } else if (w.step === 3) {
       if (!d.name.trim()) errors.name = "Give this extension a name.";
     }
@@ -1124,7 +1118,17 @@ summary { cursor: pointer; font-weight: 600; }
       });
       return;
     }
-    if (action === "copy-manifest" || action === "copy-toml") {
+    if (action === "clear-setup") {
+      const w = state.wizard;
+      if (!w) return;
+      w.draft.chavanni_url = ""; w.draft.extension_id = ""; w.draft.token = "";
+      w.errors = {}; w.error = ""; w.urlNotice = "";
+      render();
+      const ta = document.querySelector("[data-setup-paste]");
+      if (ta) ta.focus();
+      return;
+    }
+    if (action === "copy-manifest") {
       let text = "";
       if (el.dataset.scope === "wizard") {
         const plugin = state.wizard ? mergedPlugin(state.wizard.pluginId) : null;
@@ -1134,32 +1138,50 @@ summary { cursor: pointer; font-weight: 600; }
         text = inst ? inst.manifest_toml : "";
       }
       if (!text) { setNotice("No manifest available to copy."); return; }
-      try { await navigator.clipboard.writeText(text); setNotice("Manifest copied."); }
-      catch (_) { setNotice("Could not copy automatically; select the manifest text and copy it."); }
+      try {
+        await navigator.clipboard.writeText(text);
+        flashButton(el, "Copied");
+        setNotice("Manifest copied.");
+      } catch (_) {
+        flashButton(el, "Copy failed");
+        setNotice("Could not copy automatically; select the manifest text and copy it.");
+      }
       return;
     }
     if (action === "sign-out") {
       storeToken(""); clearSecrets(); $("login-token").value = ""; showLogin(""); return;
     }
   }
+  function flashButton(el, label) {
+    const original = el._copyOriginal || el.textContent;
+    el._copyOriginal = original;
+    el.textContent = label;
+    el.classList.add("copied");
+    if (el._copyTimer) clearTimeout(el._copyTimer);
+    el._copyTimer = setTimeout(() => {
+      if (el.isConnected) {
+        el.textContent = original;
+        el.classList.remove("copied");
+      }
+    }, 1600);
+  }
   function onSetupPaste(textarea) {
     const w = state.wizard;
     if (!w || w.step !== 2) return;
     const parsed = parseRunnerSetup(textarea.value);
     if (!parsed.CHAVANNI_URL || !parsed.CHAVANNI_EXTENSION_ID || !parsed.CHAVANNI_TOKEN) return;
-    let urlNotice = "";
-    const pastedUrl = parsed.CHAVANNI_URL.trim();
-    if (!validHttpUrl(pastedUrl)) {
-      urlNotice = "Pasted Chavanni URL is not a valid http(s) URL; it was not applied.";
-    } else if (pastedUrl.replace(/\/+$/, "") !== w.draft.chavanni_url.trim().replace(/\/+$/, "")) {
-      urlNotice = "Chavanni URL updated from pasted setup (was " + w.draft.chavanni_url.trim() + ").";
-      w.draft.chavanni_url = pastedUrl;
+    if (!validHttpUrl(parsed.CHAVANNI_URL)) {
+      w.errors = { setup: "The pasted Chavanni URL is not a valid http:// or https:// URL." };
+      w.error = "";
+      w.draft.chavanni_url = ""; w.draft.extension_id = ""; w.draft.token = "";
+      render();
+      focusWizardError();
+      return;
     }
-    w.draft.extension_id = parsed.CHAVANNI_EXTENSION_ID;
+    w.draft.chavanni_url = parsed.CHAVANNI_URL.trim();
+    w.draft.extension_id = parsed.CHAVANNI_EXTENSION_ID.trim();
     w.draft.token = parsed.CHAVANNI_TOKEN;
-    w.urlNotice = urlNotice;
-    w.error = ""; w.errors = {};
-    textarea.value = "";
+    w.errors = {}; w.error = ""; w.urlNotice = "";
     render();
     focusStep();
   }
@@ -1185,12 +1207,7 @@ summary { cursor: pointer; font-weight: 600; }
     const t = ev.target;
     if (t.dataset.wizardField && state.wizard) {
       state.wizard.draft[t.dataset.wizardField] = t.value;
-      if (t.dataset.wizardField === "chavanni_url") {
-        state.wizard.errors && delete state.wizard.errors.chavanni_url;
-        updateChavanniLink();
-      } else if (state.wizard.errors) {
-        delete state.wizard.errors[t.dataset.wizardField];
-      }
+      if (state.wizard.errors) delete state.wizard.errors[t.dataset.wizardField];
     }
     if (t.dataset.envScope === "wizard" && t.dataset.envKey && state.wizard) {
       state.wizard.draft.env = state.wizard.draft.env || {};

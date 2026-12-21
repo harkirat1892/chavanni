@@ -10,9 +10,7 @@ imports or spawns them.
 
 ## Connections and instances
 
-**Settings → Connections** lists every token holder: MCP agents, extensions and scripts. Per connection choose
-scopes, trust, PAN limit, expiry, settings and actions. Tokens are shown once; revoke a connection or token
-any time. Restoring a backup pauses tokens until resumed.
+**Settings → Connections** is grouped into **Extensions** (manifests and scripts, with instances grouped by type), **AI assistants (MCP)** (assistant tokens, network MCP toggle and client setup), and revoked history. **Add connection** opens a side panel: choose **Extension from manifest**, **AI assistant (MCP)** or **Script token**. After creating, the panel shows the token once with **Copy token** / **Copy runner setup** and warns if you close without copying it. Per connection choose scopes, trust, PAN limit, expiry, settings and actions; revoke a connection or token any time. Restoring a backup pauses tokens until resumed.
 
 Extension requests send:
 
@@ -23,10 +21,11 @@ Chavanni-Extension: <instance-id>/<version>
 ```
 
 A manifest `id` is the extension **type**. Each connection instance gets its own server-allocated id (first
-`<type>`, then `<type>-2`, …), token, scopes, PAN limits, settings, receipts and history. In **Connections →
-Add instance**, create another independent instance and use its setup snippet (`CHAVANNI_URL`,
-`CHAVANNI_EXTENSION_ID`, `CHAVANNI_TOKEN`). Updating a manifest applies to all instances of the type; new
-scopes need approval per instance.
+`<type>`, then `<type>-2`, …), token, scopes, PAN limits, settings, receipts and history. Use **Add instance**
+on a connection (or its type header when multiple exist) to create another independent instance; its success
+panel shows the one-time token and **Copy runner setup** (`CHAVANNI_URL`, `CHAVANNI_EXTENSION_ID`,
+`CHAVANNI_TOKEN`). Updating a manifest applies to all instances of the type; new scopes need approval per
+instance.
 
 **Scopes:** `read:holdings`, `read:instruments.held`, `read:prices`, `read:events`, `read:tax`,
 `read:reconcile`, `read:jobs`, `submit:files`, `submit:statements`, `propose:corporate_action`,

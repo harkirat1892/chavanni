@@ -46,12 +46,14 @@ Chavanni with its own ID and token; the API and CLI still call these records `in
      installs its private snapshot when you click **Install & continue**. Untrusted/custom plugins show an
      in-wizard trust checkbox first. If the official marketplace is pending/error, use the inline **Refresh
      marketplace** button.
-   - **Step 2 · Connect to Chavanni:** enter the Chavanni URL (default `http://127.0.0.1:8765`; the link opens
-     **Settings → Connections**). Copy the manifest into **Add an extension or script** and approve scopes, then
-     either paste Chavanni's **Copy runner setup** output into **Paste setup from Chavanni** (it fills URL,
-     extension ID and token without exposing the token in the page) or enter extension ID and one-time token
-     manually. For another copy of an already-connected plugin, use **Add instance** on its existing Chavanni
-     Connections entry and paste its setup.
+   - **Step 2 · Connect to Chavanni:** in Chavanni **Settings → Connections**, click **Add connection →
+     Extension from manifest**, paste the manifest and approve scopes. In the success panel click **Copy
+     runner setup** (one block with `CHAVANNI_URL`, `CHAVANNI_EXTENSION_ID` and `CHAVANNI_TOKEN`) and paste it
+     into the single **Paste connection setup from Chavanni** box. The runner then shows the imported Chavanni
+     URL, extension ID and token status as read-only fields (the token stays hidden and in memory); use
+     **Replace connection setup** to paste a different connection. For another copy of an already-connected
+     plugin, use **Add connection → Extension from manifest** or the existing type's **Add instance** under
+     Extensions, then copy its runner setup.
    - **Step 3 · Configure & start:** name the extension, enter any declared secret env variables (and a working
      folder for tools), then **Create extension** / **Create & start**. Service extensions can start immediately;
      tools run on demand from their card.

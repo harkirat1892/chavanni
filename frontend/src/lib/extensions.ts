@@ -425,3 +425,23 @@ export function formatDecimalText(value: unknown): string {
 export const OpenInboxReviewContext = React.createContext<(reviewId?: number | null) => void>(
   () => {}
 );
+
+export type ConnectionKind = "extension" | "script" | "assistant";
+
+/** Classify a Connections record for grouping in the owner UI without changing its API shape. */
+export function connectionKind(ext: ExtensionDto): ConnectionKind {
+  const id = String(ext.id || "");
+  const manifest = (ext.manifest || {}) as Record<string, unknown>;
+  const hasManifest = Object.keys(manifest).length > 0;
+  if (id.startsWith("legacy-mcp-")) return "assistant";
+  if (
+    !hasManifest &&
+    (ext.actions?.length ?? 0) === 0 &&
+    Object.keys(ext.settings_schema?.properties || {}).length === 0 &&
+    (ext.requested_scopes?.length ?? 0) > 0 &&
+    ext.requested_scopes.every((scope) => scope.startsWith("read:"))
+  ) {
+    return "assistant";
+  }
+  return ext.type_id && ext.type_id !== ext.id ? "extension" : hasManifest ? "extension" : "script";
+}
