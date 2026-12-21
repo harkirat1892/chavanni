@@ -447,3 +447,61 @@ def test_manifest_update_rejects_stale_preview_hash_with_conflict(world: World) 
         headers=ORIGIN,
     )
     assert applied.status_code == 200
+
+
+def test_required_setting_update_skips_revoked_instance_until_reconnect(world: World) -> None:
+    client = world.client()
+    optional = (
+        'id = "req-ext"\nversion = "0.1.0"\ncontract = "chavanni/1"\n'
+        'settings = { type = "object", properties = { x = { type = "string" } }, required = [] }\n'
+    )
+    required = (
+        'id = "req-ext"\nversion = "0.2.0"\ncontract = "chavanni/1"\n'
+        'settings = { type = "object", properties = { x = { type = "string" } }, required = ["x"] }\n'
+    )
+    reg = _register(client, manifest=optional, settings_values={"x": "ok"})
+    first_id = reg["extension"]["id"]
+    added = client.post(
+        f"/api/settings/extensions/{first_id}/instances",
+        json={"name": "Will revoke"},
+        headers=ORIGIN,
+    )
+    assert added.status_code == 200, added.text
+    second_id = added.json()["extension"]["id"]
+    assert client.delete(f"/api/settings/extensions/{second_id}", headers=ORIGIN).status_code == 200
+    updated = client.put(
+        f"/api/settings/extensions/{first_id}/manifest",
+        json={"manifest_toml": required},
+        headers=ORIGIN,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["version"] == "0.2.0"
+    assert updated.json()["settings_values"] == {"x": "ok"}
+    listed = client.get("/api/settings/extensions").json()["extensions"]
+    revoked = next(e for e in listed if e["id"] == second_id)
+    assert revoked["version"] == "0.2.0" and revoked["revoked_at"] is not None
+    # Required-setting enforcement happens when the revoked instance reconnects.
+    missing = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Will revoke",
+            "manifest_toml": required,
+            "reconnect_id": second_id,
+            "trust_level": "review",
+        },
+        headers=ORIGIN,
+    )
+    assert missing.status_code == 400 and "required" in missing.json()["detail"].lower()
+    reconnected = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Will revoke",
+            "manifest_toml": required,
+            "reconnect_id": second_id,
+            "trust_level": "review",
+            "settings_values": {"x": "filled"},
+        },
+        headers=ORIGIN,
+    )
+    assert reconnected.status_code == 200, reconnected.text
+    assert reconnected.json()["extension"]["settings_values"] == {"x": "filled"}

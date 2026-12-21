@@ -277,7 +277,11 @@ def parse_manifest(text: str) -> Manifest:
 
 
 def validate_settings_values(
-    schema: dict[str, Any], values: dict[str, Any], *, current: dict[str, Any] | None = None
+    schema: dict[str, Any],
+    values: dict[str, Any],
+    *,
+    current: dict[str, Any] | None = None,
+    enforce_required: bool = True,
 ) -> dict[str, Any]:
     """Validate owner/extension supplied setting values against the manifest's schema."""
     props = schema.get("properties") if isinstance(schema, dict) else None
@@ -312,9 +316,10 @@ def validate_settings_values(
     for key, spec in props.items():
         if key not in merged and "default" in spec:
             merged[key] = spec["default"]
-    for key in schema.get("required") or []:
-        if isinstance(key, str) and key not in merged:
-            raise ManifestError(f"Setting '{key}' is required.")
+    if enforce_required:
+        for key in schema.get("required") or []:
+            if isinstance(key, str) and key not in merged:
+                raise ManifestError(f"Setting '{key}' is required.")
     return {k: merged[k] for k in props if k in merged}
 
 

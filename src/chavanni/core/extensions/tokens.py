@@ -482,9 +482,18 @@ def update_manifest(
                 values = validate_settings_values(manifest.settings_schema, compatible)
             except ManifestError as exc:
                 if row["revoked_at"] is not None:
-                    # Revoked instances are not editable; keep the type update moving and reset
-                    # their stale settings to manifest defaults if they reconnect later.
-                    values = validate_settings_values(manifest.settings_schema, {})
+                    # Revoked instances are not editable; keep the type update moving. Missing
+                    # newly required settings are checked when the instance reconnects.
+                    try:
+                        values = validate_settings_values(
+                            manifest.settings_schema,
+                            compatible,
+                            enforce_required=False,
+                        )
+                    except ManifestError:
+                        values = validate_settings_values(
+                            manifest.settings_schema, {}, enforce_required=False
+                        )
                 else:
                     raise ManifestError(
                         f"Instance '{row['name']}' ({row['id']}): settings are incompatible with "
