@@ -1608,3 +1608,464 @@ def test_bulk_approve_rejects_unverified_change_evidence(world: World) -> None:
     assert r.json()["errors"]
     message = r.json()["errors"][0]["error"].lower()
     assert "must be reviewed" in message or "unverified" in message
+
+
+def test_multiple_instances_share_type_but_isolate_tokens_settings_and_review(world: World) -> None:
+    client = _client(world)
+    primary = _register(client)
+    headers1 = _ext_headers(primary)
+    # Adding another instance uses a separate endpoint and server-allocated id.
+    r = client.post(
+        f"/api/settings/extensions/{primary['extension']['id']}/instances",
+        json={"name": "Second Tool", "scopes": ["read:holdings", "submit:files", "submit:statements"]},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    second = r.json()
+    assert second["extension"]["id"] == "test-tool-2"
+    assert second["extension"]["type_id"] == "test-tool"
+    assert second["extension"]["name"] == "Second Tool"
+    assert sorted(second["extension"]["scopes"]) == ["read:holdings", "submit:files", "submit:statements"]
+    headers2 = _ext_headers(second)
+
+    # Header/identity isolation: each token is tied to its own instance id.
+    r = client.get(
+        "/api/ext/settings",
+        headers=dict(headers1, **{"Chavanni-Extension": "test-tool-2/0.1.0"}),
+    )
+    assert r.status_code == 403
+    # Settings are per instance and per-instance scopes are enforced.
+    r = client.patch(
+        f"/api/settings/extensions/{second['extension']['id']}",
+        json={"settings_values": {"sender": "second@example.test"}},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200
+    assert client.get("/api/ext/settings", headers=headers2).json()["values"]["sender"] == "second@example.test"
+    assert client.get("/api/ext/settings", headers=headers1).json()["values"]["sender"] == "owner@example.test"
+    assert client.get("/api/ext/read/get_realized_gains", headers=headers2).status_code == 403
+
+    # Same retry key/content on two instances stays isolated.
+    body = {"retry_key": "shared-key", "statement": _standard_statement()}
+    second_stmt = _standard_statement()
+    second_stmt["events"][0]["quantity"] = "11"
+    r1 = client.post("/api/ext/statements", json=body, headers=headers1)
+    r2 = client.post(
+        "/api/ext/statements",
+        json={"retry_key": "shared-key", "statement": second_stmt},
+        headers=headers2,
+    )
+    assert r1.status_code == 201 and r2.status_code == 201
+    assert r1.json()["id"] != r2.json()["id"]
+    items = client.get("/api/inbox/review").json()["items"]
+    names = {i["extension_id"]: i["extension_name"] for i in items if i["receipt_id"] in (r1.json()["id"], r2.json()["id"])}
+    assert names.get("test-tool-2") == "Second Tool" and names.get("test-tool") == "Test Tool"
+
+    # Explicit manifest update is instance-addressed but applies to every sibling atomically.
+    newer = MANIFEST.replace('version = "0.1.0"', 'version = "0.2.0"').replace(
+        'read = ["instruments.held", "prices", "holdings", "events", "tax", "reconcile", "jobs"]',
+        'read = ["instruments.held", "prices", "holdings", "events", "tax", "reconcile", "jobs", "jobs"]',
+    )
+    r = client.put(
+        "/api/settings/extensions/test-tool-2/manifest",
+        json={"manifest_toml": newer},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert sorted(r.json()["updated_instance_ids"]) == ["test-tool", "test-tool-2"]
+    exts = {e["id"]: e for e in client.get("/api/settings/extensions").json()["extensions"]}
+    assert exts["test-tool"]["version"] == "0.2.0" and exts["test-tool-2"]["version"] == "0.2.0"
+    # An old client version header must not downgrade the stored manifest version.
+    client.get("/api/ext/settings", headers=headers1)
+    exts = {e["id"]: e for e in client.get("/api/settings/extensions").json()["extensions"]}
+    assert exts["test-tool"]["version"] == "0.2.0"
+    assert exts["test-tool-2"]["name"] == "Second Tool"
+    assert client.get("/api/ext/settings", headers=headers1).json()["values"]["sender"] == "owner@example.test"
+    # A different manifest revision cannot be silently added as another instance.
+    differing = newer.replace('version = "0.2.0"', 'version = "0.3.0"')
+    r = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Third",
+            "manifest_toml": differing,
+            "new_instance": True,
+            "scopes": ["read:holdings"],
+        },
+        headers=ORIGIN,
+    )
+    assert r.status_code == 400 and "different manifest revision" in r.json()["detail"].lower()
+
+    # Revoking one instance leaves the other untouched; explicit reconnect reuses only that id.
+    r = client.delete("/api/settings/extensions/test-tool-2", headers=ORIGIN)
+    assert r.status_code == 200
+    assert client.get("/api/ext/settings", headers=headers1).status_code == 200
+    assert client.get("/api/ext/settings", headers=headers2).status_code == 401
+    r = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Second Tool Reconnected",
+            "manifest_toml": newer,
+            "reconnect_id": "test-tool-2",
+            "scopes": ["read:holdings"],
+        },
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["extension"]["id"] == "test-tool-2"
+    assert r.json()["extension"]["type_id"] == "test-tool"
+    # Primary stays active and is not reconnected/overwritten.
+    assert client.delete("/api/settings/extensions/test-tool", headers=ORIGIN).status_code == 200
+
+
+def test_upgrade_from_002_backfills_type_id_and_legacy_mcp_mirror(tmp_path: Path) -> None:
+    import sqlite3
+
+    from chavanni.core.config import Config
+    from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
+    from chavanni.core.settings import create_mcp_token
+
+    db_path = tmp_path / "data" / "chavanni.db"
+    db_path.parent.mkdir(parents=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        for name in ("001_initial.sql", "002_extension_contract.sql"):
+            conn.executescript((MIGRATIONS_DIR / name).read_text(encoding="utf-8"))
+        conn.execute("PRAGMA user_version = 2")
+        conn.execute(
+            "INSERT INTO extensions (id, name, version, contract_version, manifest_json, "
+            "requested_scopes, scopes, trust_level, settings_schema, settings_values, "
+            "actions_json, limits_json, created_at, updated_at) "
+            "VALUES ('mail-fetcher', 'Mail', '0.1.0', 'chavanni/1', '{\"id\":\"mail-fetcher\"}', "
+            "'[\"submit:files\"]', '[\"submit:files\"]', 'review', '{}', '{}', '[]', '{}', "
+            "'2026-01-01', '2026-01-01')"
+        )
+        conn.execute(
+            "INSERT INTO extensions (id, name, version, contract_version, manifest_json, "
+            "requested_scopes, scopes, trust_level, settings_schema, settings_values, "
+            "actions_json, limits_json, created_at, updated_at) "
+            "VALUES ('legacy-script', 'Script', '0.1.0', 'chavanni/1', '{}', "
+            "'[\"read:*\"]', '[\"read:*\"]', 'review', '{}', '{}', '[]', '{}', "
+            "'2026-01-01', '2026-01-01')"
+        )
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at, pan_id) "
+            "VALUES ('ABCDE1234F', 'Main', 1, '2026-01-01', 'pan1')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    migrate(db_path, backup=False)
+    cfg = Config.load(data_dir=db_path.parent, config_dir=tmp_path / "cfg")
+    from chavanni.core.db.connect import connect_rw
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        rows = {
+            r["id"]: r["type_id"]
+            for r in conn.execute("SELECT id, type_id FROM extensions").fetchall()
+        }
+        assert rows["mail-fetcher"] == "mail-fetcher"
+        assert rows["legacy-script"] == "legacy-script"
+        tid, prefix, raw = create_mcp_token(conn, "Legacy AI")
+        assert raw.startswith("chv_") and tid > 0
+        mirror = conn.execute(
+            "SELECT type_id FROM extensions WHERE id = ?", (f"legacy-mcp-{tid}",)
+        ).fetchone()
+        assert mirror is not None and mirror["type_id"] == f"legacy-mcp-{tid}"
+    finally:
+        conn.close()
+
+
+def test_manifest_update_is_atomic_and_preserves_instance_settings(world: World) -> None:
+    client = _client(world)
+    pan_id = next(iter(world.conn.execute("SELECT pan_id FROM pans").fetchone()))
+    manifest = MANIFEST.replace("test-tool", "atomic-tool")
+    r = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Atomic One",
+            "manifest_toml": manifest,
+            "trust_level": "never_auto",
+            "pan_ids": [pan_id],
+        },
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    first = r.json()["extension"]
+    r = client.post(
+        f"/api/settings/extensions/{first['id']}/instances",
+        json={"name": "Atomic Two"},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    second = r.json()["extension"]
+    assert second["trust_level"] == "review"
+    assert second["tokens"][0]["allowed_pan_ids"] == first["tokens"][0]["allowed_pan_ids"]
+    client.patch(
+        f"/api/settings/extensions/{second['id']}",
+        json={"settings_values": {"days": 3}},
+        headers=ORIGIN,
+    )
+    broken = manifest.replace(
+        'days = { type = "integer", default = 7 }',
+        'days = { type = "enum", values = ["a", "b"], default = "a" }',
+    ).replace('version = "0.1.0"', 'version = "0.2.0"')
+    r = client.put(
+        f"/api/settings/extensions/{first['id']}/manifest",
+        json={"manifest_toml": broken},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 400 and "incompatible" in r.json()["detail"].lower()
+    exts = {e["id"]: e for e in client.get("/api/settings/extensions").json()["extensions"]}
+    assert exts[first["id"]]["version"] == "0.1.0" and exts[second["id"]]["version"] == "0.1.0"
+    assert exts[second["id"]]["settings_values"]["days"] == 3
+    import base64
+
+    b64 = base64.b64encode(manifest.replace("atomic-tool", "b64-tool").encode()).decode()
+    r = client.post(
+        "/api/settings/extensions",
+        json={"name": "Base64 Tool", "manifest_base64": b64},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["extension"]["type_id"] == "b64-tool"
+    # Fix the enum change so a type-wide manifest update succeeds and can be cloned.
+    fixed = broken.replace(
+        'days = { type = "enum", values = ["a", "b"], default = "a" }',
+        'days = { type = "integer", default = 5 }',
+    )
+    r = client.put(
+        f"/api/settings/extensions/{first['id']}/manifest",
+        json={"manifest_toml": fixed},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/api/settings/extensions",
+        json={"name": "Base64 Clone", "source_extension_id": first["id"], "new_instance": True},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["extension"]["id"].startswith("atomic-tool-")
+
+
+def test_manifest_update_removes_action_and_revokes_task_tokens_on_all_instances(world: World) -> None:
+    client = _client(world)
+    reg1 = _register(client)
+    r = client.post(
+        f"/api/settings/extensions/{reg1['extension']['id']}/instances",
+        json={"name": "Second"},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200
+    reg2 = r.json()
+    for reg in (reg1, reg2):
+        r = client.post(
+            f"/api/settings/extensions/{reg['extension']['id']}/actions/sync_later",
+            json={},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200
+    claim1 = client.get("/api/ext/actions/next?wait=0", headers=_ext_headers(reg1)).json()["invocation"]
+    claim2 = client.get("/api/ext/actions/next?wait=0", headers=_ext_headers(reg2)).json()["invocation"]
+    assert claim1 and claim2 and claim1["action_id"] == "sync_later"
+    removals = '[[actions]]\nid = "sync_later"\nlabel = "Sync later"\nwhen_offline = "queue"\n'
+    without_sync = MANIFEST.replace(removals, "").replace('version = "0.1.0"', 'version = "0.2.0"')
+    r = client.put(
+        f"/api/settings/extensions/{reg1['extension']['id']}/manifest",
+        json={"manifest_toml": without_sync},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert sorted(r.json()["updated_instance_ids"]) == ["test-tool", "test-tool-2"]
+    for reg, claim in ((reg1, claim1), (reg2, claim2)):
+        task_headers = dict(
+            _ext_headers(reg), Authorization=f"Bearer {claim['task_token']}"
+        )
+        r = client.post(
+            f"/api/ext/actions/{claim['invocation_id']}/result",
+            json={"status": "done"},
+            headers=task_headers,
+        )
+        assert r.status_code == 401
+
+
+def test_clone_can_choose_all_pans_and_revoked_sibling_does_not_block_manifest_update(world: World) -> None:
+    client = _client(world)
+    pan_id = next(iter(world.conn.execute("SELECT pan_id FROM pans").fetchone()))
+    manifest = MANIFEST.replace("test-tool", "pan-tool")
+    r = client.post(
+        "/api/settings/extensions",
+        json={"name": "Pan One", "manifest_toml": manifest, "pan_ids": [pan_id]},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    first = r.json()["extension"]
+    # Explicit all-PANs override on clone (pan_ids key with null/[]).
+    r = client.post(
+        f"/api/settings/extensions/{first['id']}/instances",
+        json={"name": "Pan All", "pan_ids": None},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["extension"]["tokens"][0]["allowed_pan_ids"] is None
+    # A revoked sibling with an incompatible setting is reset instead of blocking active ones.
+    r = client.post(
+        f"/api/settings/extensions/{first['id']}/instances",
+        json={"name": "Pan Revoked"},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200
+    revoked_id = r.json()["extension"]["id"]
+    client.patch(
+        f"/api/settings/extensions/{revoked_id}",
+        json={"settings_values": {"days": 9}},
+        headers=ORIGIN,
+    )
+    assert client.delete(f"/api/settings/extensions/{revoked_id}", headers=ORIGIN).status_code == 200
+    incompatible = manifest.replace(
+        'days = { type = "integer", default = 7 }',
+        'days = { type = "enum", values = [7, 8], default = 7 }',
+    ).replace('version = "0.1.0"', 'version = "0.2.0"')
+    r = client.put(
+        f"/api/settings/extensions/{first['id']}/manifest",
+        json={"manifest_toml": incompatible},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    exts = {e["id"]: e for e in client.get("/api/settings/extensions").json()["extensions"]}
+    assert exts[first["id"]]["version"] == "0.2.0"
+    assert exts[revoked_id]["settings_values"]["days"] == 7
+
+
+def test_type_and_instance_id_collision_does_not_cross_overwrite(world: World) -> None:
+    client = _client(world)
+    # Type foo with instance foo-2.
+    foo_manifest = MANIFEST.replace("test-tool", "foo")
+    r = client.post(
+        "/api/settings/extensions",
+        json={"name": "Foo", "manifest_toml": foo_manifest, "scopes": ["read:holdings"]},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    foo = r.json()["extension"]
+    r = client.post(
+        f"/api/settings/extensions/{foo['id']}/instances",
+        json={"name": "Foo Two", "scopes": ["read:holdings"]},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200 and r.json()["extension"]["id"] == "foo-2"
+    # A distinct type named foo-2 collides with foo's instance id but must get its own instance.
+    bar_manifest = MANIFEST.replace("test-tool", "foo-2")
+    r = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Foo Two Type",
+            "manifest_toml": bar_manifest,
+            "new_instance": True,
+            "scopes": ["read:holdings"],
+        },
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    bar = r.json()["extension"]
+    assert bar["type_id"] == "foo-2" and bar["id"] != "foo-2"
+    # Updating type foo-2 must not touch foo's instance foo-2.
+    bar_v2 = bar_manifest.replace('version = "0.1.0"', 'version = "0.2.0"')
+    r = client.put(
+        f"/api/settings/extensions/{bar['id']}/manifest",
+        json={"manifest_toml": bar_v2},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["updated_instance_ids"] == [bar["id"]]
+    exts = {e["id"]: e for e in client.get("/api/settings/extensions").json()["extensions"]}
+    assert exts["foo-2"]["type_id"] == "foo" and exts["foo-2"]["version"] == "0.1.0"
+    # Implicit reconnect of revoked primary preserves previous scopes and PAN limit.
+    pan_id = next(iter(world.conn.execute("SELECT pan_id FROM pans").fetchone()))
+    r = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Scoped Reconnect",
+            "manifest_toml": MANIFEST.replace("test-tool", "reconnect-tool"),
+            "scopes": ["read:holdings"],
+            "pan_ids": [pan_id],
+        },
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    old = r.json()["extension"]
+    assert client.delete(f"/api/settings/extensions/{old['id']}", headers=ORIGIN).status_code == 200
+    r = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Scoped Reconnect",
+            "manifest_toml": MANIFEST.replace("test-tool", "reconnect-tool"),
+        },
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    new = r.json()["extension"]
+    assert new["id"] == old["id"]
+    assert new["scopes"] == ["read:holdings"]
+    assert new["tokens"][0]["allowed_pan_ids"] == [pan_id]
+    # Malformed PAN limits are refused, not treated as all-PANs.
+    r = client.post(
+        f"/api/settings/extensions/{old['id']}/instances",
+        json={"name": "Bad Pans", "pan_ids": False},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 400 and "pan_ids" in r.json()["detail"].lower()
+
+
+def test_colliding_secondary_type_requires_explicit_reconnect_or_new_instance(world: World) -> None:
+    client = _client(world)
+    foo_manifest = MANIFEST.replace("test-tool", "foo")
+    r = client.post(
+        "/api/settings/extensions",
+        json={"name": "Foo", "manifest_toml": foo_manifest, "scopes": ["read:holdings"]},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200
+    r = client.post(
+        "/api/settings/extensions/foo/instances",
+        json={"name": "Foo Two", "scopes": ["read:holdings"]},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200 and r.json()["extension"]["id"] == "foo-2"
+    bar_manifest = MANIFEST.replace("test-tool", "foo-2")
+    r = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Foo Two Type",
+            "manifest_toml": bar_manifest,
+            "new_instance": True,
+            "scopes": ["read:holdings"],
+        },
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200
+    bar = r.json()["extension"]
+    assert bar["id"] == "foo-2-2"
+    assert client.delete(f"/api/settings/extensions/{bar['id']}", headers=ORIGIN).status_code == 200
+    # Implicit re-registration without scopes/new instance/reconnect must not create a widened clone.
+    r = client.post(
+        "/api/settings/extensions",
+        json={"name": "Foo Two Type", "manifest_toml": bar_manifest},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 400
+    # Explicit new_instance stays allowed and explicit reconnect keeps restricted scopes.
+    r = client.post(
+        "/api/settings/extensions",
+        json={
+            "name": "Foo Two Type",
+            "manifest_toml": bar_manifest,
+            "reconnect_id": bar["id"],
+            "scopes": ["read:holdings"],
+        },
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200
+    assert r.json()["extension"]["id"] == bar["id"]
+    assert r.json()["extension"]["scopes"] == ["read:holdings"]

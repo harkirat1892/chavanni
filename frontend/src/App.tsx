@@ -1489,6 +1489,18 @@ export const App: React.FC = () => {
                 await refreshData();
                 return res;
               }}
+              onAddExtensionInstance={async (id, body) => {
+                const res = await apiJson<ExtensionCreatedResponse>(
+                  `/api/settings/extensions/${encodeURIComponent(id)}/instances`,
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(body),
+                  }
+                );
+                await refreshData();
+                return res;
+              }}
               onUpdateExtension={async (id, patch) => {
                 await apiJson<ExtensionDto>(
                   `/api/settings/extensions/${encodeURIComponent(id)}`,

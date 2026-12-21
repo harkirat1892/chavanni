@@ -45,6 +45,10 @@ export interface SettingsPageProps {
   ) => Promise<PreferencesUpdateResponse>;
   onPreviewManifest: (toml: string) => Promise<ManifestPreviewResponse>;
   onCreateExtension: (body: Record<string, unknown>) => Promise<ExtensionCreatedResponse>;
+  onAddExtensionInstance: (
+    id: string,
+    body: Record<string, unknown>
+  ) => Promise<ExtensionCreatedResponse>;
   onUpdateExtension: (id: string, patch: Record<string, unknown>) => Promise<void>;
   onUpdateExtensionManifest: (id: string, toml: string) => Promise<void>;
   onResumeExtension: (id: string) => Promise<void>;
@@ -113,6 +117,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onUpdatePreferences,
   onPreviewManifest,
   onCreateExtension,
+  onAddExtensionInstance,
   onUpdateExtension,
   onUpdateExtensionManifest,
   onResumeExtension,
@@ -451,6 +456,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onUpdatePreferences={onUpdatePreferences}
           onPreviewManifest={onPreviewManifest}
           onCreateExtension={onCreateExtension}
+          onAddExtensionInstance={onAddExtensionInstance}
           onUpdateExtension={onUpdateExtension}
           onUpdateExtensionManifest={onUpdateExtensionManifest}
           onResumeExtension={onResumeExtension}

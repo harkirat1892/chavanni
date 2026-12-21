@@ -64,6 +64,7 @@ export interface ExtensionActivityDto {
 
 export interface ExtensionDto {
   id: string;
+  type_id: string;
   name: string;
   version: string;
   contract_version: string;

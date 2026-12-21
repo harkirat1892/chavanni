@@ -16,7 +16,6 @@ from typing import Any
 from chavanni.core.db.connect import write_tx
 from chavanni.core.extensions.manifest import (
     DEFAULT_LIMITS,
-    Manifest,
     ManifestError,
     parse_manifest,
     validate_settings_values,
@@ -89,6 +88,37 @@ def _clean_id(text: str) -> str:
     return cleaned[:48] or f"ext-{secrets.token_hex(4)}"
 
 
+def _allocate_instance_id(
+    conn: sqlite3.Connection, type_id: str, *, allow_primary: bool = True
+) -> str:
+    """Allocate a unique instance id for type_id inside the caller's write transaction."""
+    if allow_primary and conn.execute(
+        "SELECT 1 FROM extensions WHERE id = ?", (type_id,)
+    ).fetchone() is None:
+        return type_id
+    n = 2
+    while conn.execute(
+        "SELECT 1 FROM extensions WHERE id = ?", (f"{type_id}-{n}",)
+    ).fetchone() is not None:
+        n += 1
+    candidate = f"{type_id}-{n}"
+    while len(candidate) > 72:
+        type_id = type_id[:-1]
+        candidate = f"{type_id}-{n}"
+    return candidate
+
+
+def _default_pan_ids_for(conn: sqlite3.Connection, extension_id: str) -> object:
+    row = conn.execute(
+        "SELECT allowed_pan_ids FROM extension_tokens WHERE extension_id = ? "
+        "ORDER BY CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END, id DESC LIMIT 1",
+        (extension_id,),
+    ).fetchone()
+    if row is None or row["allowed_pan_ids"] is None:
+        return None
+    return loads(row["allowed_pan_ids"], None)
+
+
 def register_extension(
     conn: sqlite3.Connection,
     *,
@@ -99,80 +129,222 @@ def register_extension(
     trust_level: str = "review",
     expires_at: datetime | None = None,
     allowed_pan_ids: Sequence[str] | None = None,
+    pan_ids_provided: bool = False,
     settings_values: Mapping[str, object] | None = None,
     expected_interval_hours: int | None = None,
+    new_instance: bool = False,
+    source_extension_id: str | None = None,
+    reconnect_id: str | None = None,
 ) -> tuple[dict[str, Any], int, str]:
-    """Register an extension, create its token, and return (extension, token_id, raw_token).
+    """Register an extension instance and create its token.
 
-    The owner approves the requested scopes; any requested scope not approved stays off. A
-    manifest is optional: scripts can get a token with no manifest by naming the extension and
-    scopes directly.
+    `extensions.id` is the instance identity. A manifest's id is the shared extension type
+    (`type_id`). Additional instances of an existing type require `new_instance=True`; the
+    instance id is allocated server-side inside the write transaction. `source_extension_id`
+    clones the installed type metadata for an additional instance; `reconnect_id` reuses one
+    explicit revoked instance only.
     """
     clean_name = " ".join(str(name or "").split())[:200]
     if not clean_name:
         raise ManifestError("Give the extension a name or include an id in its manifest.")
-    manifest: Manifest | None = None
-    if manifest_toml:
-        manifest = parse_manifest(manifest_toml)
     if trust_level not in TRUST_LEVELS:
         raise ManifestError("trust_level must be 'review', 'auto_clean' or 'never_auto'.")
     if expected_interval_hours is not None:
         if not 1 <= int(expected_interval_hours) <= 24 * 365:
             raise ManifestError("Expected interval must be between 1 and 8760 hours.")
-    if manifest is not None:
-        ext_id = manifest.id
-        version = manifest.version
-        requested = list(manifest.scopes)
-        schema = manifest.settings_schema
-        actions = [a.as_dict() for a in manifest.actions]
-        limits = manifest.limits
-        raw_manifest = manifest.as_dict()
-    else:
-        base = _clean_id(name)
-        ext_id = base if not conn.execute(
-            "SELECT 1 FROM extensions WHERE id = ?", (base,)
-        ).fetchone() else f"{base}-{secrets.token_hex(3)}"
-        version = "0.1.0"
-        requested = normalize_scopes(approved_scopes or [])
-        schema = {}
-        actions = []
-        limits = dict(DEFAULT_LIMITS)
-        raw_manifest = {}
-    existing_ext = conn.execute(
-        "SELECT id, revoked_at FROM extensions WHERE id = ?", (ext_id,)
-    ).fetchone()
-    reconnecting = existing_ext is not None and existing_ext["revoked_at"] is not None
-    if existing_ext is not None and not reconnecting:
-        raise ManifestError(
-            f"An extension with id '{ext_id}' is already connected. Revoke it first or use a new id."
-        )
-    if approved_scopes is None:
-        approved = list(requested)
-    else:
-        approved = [s for s in normalize_scopes(approved_scopes) if s in set(requested)]
-    values = validate_settings_values(schema, dict(settings_values or {}))
-    pan_json = _validate_pan_ids(conn, allowed_pan_ids)
     if expires_at is not None and expires_at.tzinfo is None:
         raise ValueError("expires_at must be timezone-aware.")
+    if reconnect_id and not manifest_toml:
+        raise ManifestError("Send the manifest to reconnect this instance.")
+    if reconnect_id and source_extension_id:
+        raise ManifestError("Reconnect the exact instance instead of cloning another.")
+    parsed_manifest = parse_manifest(manifest_toml) if manifest_toml else None
     now = _now()
     raw_token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     prefix = raw_token[:12]
     token_label = " ".join(str(label or clean_name).split())[:200]
     with write_tx(conn):
-        if reconnecting:
+        source_row: sqlite3.Row | None = None
+        old_row: sqlite3.Row | None = None
+        reconnecting = False
+        if reconnect_id:
+            if new_instance:
+                raise ManifestError("Reconnect the exact instance instead of adding a new one.")
+            old_row = conn.execute(
+                "SELECT * FROM extensions WHERE id = ?", (str(reconnect_id),)
+            ).fetchone()
+            if old_row is None:
+                raise ManifestError(f"Extension instance '{reconnect_id}' was not found.")
+            if old_row["revoked_at"] is None:
+                raise ManifestError(
+                    f"Extension instance '{reconnect_id}' is already connected."
+                )
+            assert parsed_manifest is not None
+            type_id = str(old_row["type_id"] or old_row["id"])
+            manifest = parsed_manifest
+            if manifest.id != type_id:
+                raise ManifestError(
+                    f"Manifest '{manifest.id}' does not match instance type '{type_id}'."
+                )
+            version = manifest.version
+            requested = list(manifest.scopes)
+            schema = manifest.settings_schema
+            actions = [a.as_dict() for a in manifest.actions]
+            limits = manifest.limits
+            raw_manifest = manifest.as_dict()
+            contract_version = CONTRACT_VERSION
+            if (
+                str(old_row["version"]) != version
+                or loads(old_row["manifest_json"], {}) != raw_manifest
+            ):
+                raise ManifestError(
+                    "This manifest revision differs from the revoked instance's manifest. "
+                    "Update the manifest first, then reconnect."
+                )
+            ext_id = str(reconnect_id)
+            reconnecting = True
+        elif source_extension_id:
+            new_instance = True
+            source_row = conn.execute(
+                "SELECT * FROM extensions WHERE id = ?", (source_extension_id,)
+            ).fetchone()
+            if source_row is None:
+                raise ManifestError(f"Extension '{source_extension_id}' was not found.")
+            type_id = str(source_row["type_id"] or source_row["id"])
+            version = str(source_row["version"])
+            requested = [str(x) for x in loads(source_row["requested_scopes"], [])]
+            schema = loads(source_row["settings_schema"], {})
+            actions = loads(source_row["actions_json"], [])
+            limits = loads(source_row["limits_json"], {})
+            raw_manifest = loads(source_row["manifest_json"], {})
+            contract_version = str(source_row["contract_version"] or CONTRACT_VERSION)
+            siblings = conn.execute(
+                "SELECT id, version, manifest_json FROM extensions WHERE type_id = ?",
+                (type_id,),
+            ).fetchall()
+            if any(
+                str(r["version"]) != version
+                or loads(r["manifest_json"], {}) != raw_manifest
+                for r in siblings
+            ):
+                raise ManifestError(
+                    f"Instances of '{type_id}' have different manifest revisions. "
+                    "Update the manifest for that extension first."
+                )
+            ext_id = _allocate_instance_id(conn, type_id)
+        elif parsed_manifest is not None:
+            manifest = parsed_manifest
+            type_id = manifest.id
+            version = manifest.version
+            requested = list(manifest.scopes)
+            schema = manifest.settings_schema
+            actions = [a.as_dict() for a in manifest.actions]
+            limits = manifest.limits
+            raw_manifest = manifest.as_dict()
+            contract_version = CONTRACT_VERSION
+            sibling = conn.execute(
+                "SELECT * FROM extensions WHERE type_id = ? ORDER BY id LIMIT 1",
+                (type_id,),
+            ).fetchone()
+            if sibling is not None and (
+                str(sibling["version"]) != version
+                or loads(sibling["manifest_json"], {}) != raw_manifest
+            ):
+                raise ManifestError(
+                    f"An instance of '{type_id}' already uses a different manifest revision. "
+                    "Update the manifest for that extension first, then add another instance."
+                )
+            id_row = conn.execute(
+                "SELECT * FROM extensions WHERE id = ?", (type_id,)
+            ).fetchone()
+            same_type = (
+                id_row
+                if id_row is not None
+                and str(id_row["type_id"] or id_row["id"]) == type_id
+                else None
+            )
+            if new_instance:
+                ext_id = _allocate_instance_id(conn, type_id)
+            elif same_type is not None and same_type["revoked_at"] is None:
+                raise ManifestError(
+                    f"An extension with id '{type_id}' is already connected. Revoke it first, "
+                    "or add another instance."
+                )
+            elif same_type is not None and same_type["revoked_at"] is not None:
+                ext_id = type_id
+                reconnecting = True
+                old_row = same_type
+            else:
+                if sibling is not None and not new_instance:
+                    raise ManifestError(
+                        f"An extension of type '{type_id}' already exists, but its instance id "
+                        "is not the plain type id. Use new_instance=True or reconnect_id to be "
+                        "explicit."
+                    )
+                # No existing instance of this type; a different type may already occupy the
+                # natural id, in which case allocate a suffixed instance id.
+                ext_id = _allocate_instance_id(conn, type_id)
+        else:
+            base = _clean_id(name)
+            ext_id = _allocate_instance_id(conn, base, allow_primary=True)
+            type_id = ext_id
+            version = "0.1.0"
+            requested = normalize_scopes(approved_scopes or [])
+            schema = {}
+            actions = []
+            limits = dict(DEFAULT_LIMITS)
+            raw_manifest = {}
+            contract_version = CONTRACT_VERSION
+        preset_fallback = old_row if old_row is not None else source_row
+        if approved_scopes is None:
+            if preset_fallback is not None:
+                preset_scopes = {str(s) for s in loads(preset_fallback["scopes"], [])}
+                approved = [s for s in requested if s in preset_scopes]
+            else:
+                approved = list(requested)
+        else:
+            approved = [
+                s for s in normalize_scopes(approved_scopes) if s in set(requested)
+            ]
+        values = validate_settings_values(schema, dict(settings_values or {}))
+        if pan_ids_provided:
+            # An explicit empty list/null means all PANs, even for a clone/reconnect.
+            if allowed_pan_ids is not None:
+                if (
+                    isinstance(allowed_pan_ids, (str, bytes))
+                    or not isinstance(allowed_pan_ids, Sequence)
+                    or not all(isinstance(x, str) for x in allowed_pan_ids)
+                ):
+                    raise ValueError(
+                        "pan_ids must be null (all PANs) or a list of PAN ids."
+                    )
+            pan_json = (
+                _validate_pan_ids(conn, allowed_pan_ids)
+                if allowed_pan_ids
+                else None
+            )
+        elif allowed_pan_ids is None and preset_fallback is not None:
+            pan_source = _default_pan_ids_for(conn, str(preset_fallback["id"]))
+            pan_json = _validate_pan_ids(conn, pan_source)
+        else:
+            pan_json = _validate_pan_ids(conn, allowed_pan_ids)
+        if not reconnecting:
+            if conn.execute("SELECT 1 FROM extensions WHERE id = ?", (ext_id,)).fetchone() is not None:
+                raise ManifestError(f"An extension with id '{ext_id}' is already connected.")
             conn.execute(
                 """
-                UPDATE extensions SET name = ?, version = ?, contract_version = ?, manifest_json = ?,
-                    requested_scopes = ?, scopes = ?, trust_level = ?, settings_schema = ?,
-                    settings_values = ?, actions_json = ?, limits_json = ?,
-                    expected_interval_hours = ?, updated_at = ?, last_seen_at = NULL,
-                    last_polled_at = NULL, paused_at = NULL, revoked_at = NULL
-                WHERE id = ?
+                INSERT INTO extensions (
+                    id, type_id, name, version, contract_version, manifest_json,
+                    requested_scopes, scopes, trust_level, settings_schema, settings_values,
+                    actions_json, limits_json, expected_interval_hours, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    ext_id,
+                    type_id,
                     clean_name,
                     version,
-                    CONTRACT_VERSION,
+                    contract_version,
                     _json(raw_manifest),
                     _json(requested),
                     _json(approved),
@@ -183,23 +355,24 @@ def register_extension(
                     _json(limits),
                     int(expected_interval_hours) if expected_interval_hours is not None else None,
                     now,
-                    ext_id,
+                    now,
                 ),
             )
         else:
             conn.execute(
                 """
-                INSERT INTO extensions (
-                    id, name, version, contract_version, manifest_json, requested_scopes, scopes,
-                    trust_level, settings_schema, settings_values, actions_json, limits_json,
-                    expected_interval_hours, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                UPDATE extensions SET type_id = ?, name = ?, version = ?, contract_version = ?,
+                    manifest_json = ?, requested_scopes = ?, scopes = ?, trust_level = ?,
+                    settings_schema = ?, settings_values = ?, actions_json = ?, limits_json = ?,
+                    expected_interval_hours = ?, updated_at = ?, last_seen_at = NULL,
+                    last_polled_at = NULL, paused_at = NULL, revoked_at = NULL
+                WHERE id = ?
                 """,
                 (
-                    ext_id,
+                    type_id,
                     clean_name,
                     version,
-                    CONTRACT_VERSION,
+                    contract_version,
                     _json(raw_manifest),
                     _json(requested),
                     _json(approved),
@@ -210,7 +383,7 @@ def register_extension(
                     _json(limits),
                     int(expected_interval_hours) if expected_interval_hours is not None else None,
                     now,
-                    now,
+                    ext_id,
                 ),
             )
         cur = conn.execute(
@@ -231,101 +404,142 @@ def register_extension(
             ),
         )
         token_id = int(cur.lastrowid)
-    emit_event(
-        conn,
-        "extension.added",
-        extension_id=ext_id,
-        payload={"id": ext_id, "name": clean_name, "scopes": approved},
-    )
+        emit_event(
+            conn,
+            "extension.added",
+            extension_id=ext_id,
+            payload={"id": ext_id, "type_id": type_id, "name": clean_name, "scopes": approved},
+        )
     return get_extension(conn, ext_id) or {}, token_id, raw_token
 
 
 def update_manifest(
     conn: sqlite3.Connection, extension_id: str, manifest_toml: str
 ) -> dict[str, Any]:
-    """Store a newer manifest version; requested scopes grow but approved scopes stay as they are.
+    """Apply a manifest update to every instance of the same type, atomically.
 
-    Newly requested scopes stay off until the owner approves them (the UI lists them as pending).
+    Scopes new to the manifest stay pending per instance; existing approvals, names, settings,
+    trust level, PAN limits and paused/revoked state stay with each instance.
     """
-    ext = _require_extension(conn, extension_id)
     manifest = parse_manifest(manifest_toml)
-    if manifest.id != extension_id:
-        raise ManifestError(
-            f"This manifest is for '{manifest.id}', not '{extension_id}'. Keep the same id."
-        )
-    requested = list(manifest.scopes)
-    values = validate_settings_values(
-        manifest.settings_schema,
-        {k: v for k, v in loads(ext["settings_values"], {}).items() if k in manifest.settings_schema.get("properties", {})},
-    )
     now = _now()
-    old_scopes = [str(s) for s in loads(ext["scopes"], [])]
-    kept_scopes = [s for s in old_scopes if s in set(requested)]
-    old_actions = {
-        str(a.get("id"))
-        for a in loads(ext["actions_json"], [])
-        if isinstance(a, dict) and a.get("id")
-    }
-    new_actions = {a.id for a in manifest.actions}
-    removed_actions = sorted(old_actions - new_actions)
     with write_tx(conn):
-        conn.execute(
-            """
-            UPDATE extensions SET version = ?, manifest_json = ?, requested_scopes = ?,
-                scopes = ?, settings_schema = ?, settings_values = ?, actions_json = ?,
-                limits_json = ?, updated_at = ? WHERE id = ?
-            """,
-            (
-                manifest.version,
-                _json(manifest.as_dict()),
-                _json(requested),
-                _json(kept_scopes),
-                _json(manifest.settings_schema),
-                _json(values),
-                _json([a.as_dict() for a in manifest.actions]),
-                _json(manifest.limits),
-                now,
-                extension_id,
-            ),
-        )
-        if removed_actions:
-            marks = ",".join("?" for _ in removed_actions)
-            inv_rows = conn.execute(
-                f"SELECT id FROM ext_action_invocations WHERE extension_id = ? "
-                f"AND status IN ('queued', 'claimed') AND action_id IN ({marks})",
-                (extension_id, *removed_actions),
-            ).fetchall()
-            inv_ids = [str(r["id"]) for r in inv_rows]
-            if inv_ids:
-                conn.execute(
-                    f"UPDATE ext_action_invocations SET status = 'failed', error = ?, "
-                    f"updated_at = ?, completed_at = ? WHERE id IN ({','.join('?' for _ in inv_ids)})",
-                    (
-                        "This action was removed from the extension manifest.",
-                        now,
-                        now,
-                        *inv_ids,
-                    ),
-                )
-                conn.execute(
-                    f"UPDATE ext_task_tokens SET revoked_at = ? WHERE invocation_id IN "
-                    f"({','.join('?' for _ in inv_ids)}) AND revoked_at IS NULL",
-                    (now, *inv_ids),
-                )
-                for inv_id in inv_ids:
-                    emit_event(
-                        conn,
-                        "action.failed",
-                        extension_id=extension_id,
-                        payload={"invocation_id": inv_id},
+        target = conn.execute(
+            "SELECT * FROM extensions WHERE id = ?", (extension_id,)
+        ).fetchone()
+        if target is None:
+            raise ValueError(f"Extension '{extension_id}' was not found.")
+        type_id = str(target["type_id"] or target["id"])
+        if manifest.id != type_id:
+            raise ManifestError(
+                f"This manifest is for '{manifest.id}', but this connection's type is '{type_id}'. "
+                "Keep the same type id."
+            )
+        siblings = conn.execute(
+            "SELECT * FROM extensions WHERE type_id = ? ORDER BY created_at, id",
+            (type_id,),
+        ).fetchall()
+        if not siblings:
+            siblings = [target]
+        requested = list(manifest.scopes)
+        planned: list[tuple[sqlite3.Row, list[str], dict[str, object], list[str]]] = []
+        for row in siblings:
+            old_settings = loads(row["settings_values"], {})
+            if not isinstance(old_settings, dict):
+                old_settings = {}
+            compatible = {
+                k: v
+                for k, v in old_settings.items()
+                if k in manifest.settings_schema.get("properties", {})
+            }
+            try:
+                values = validate_settings_values(manifest.settings_schema, compatible)
+            except ManifestError as exc:
+                if row["revoked_at"] is not None:
+                    # Revoked instances are not editable; keep the type update moving and reset
+                    # their stale settings to manifest defaults if they reconnect later.
+                    values = validate_settings_values(manifest.settings_schema, {})
+                else:
+                    raise ManifestError(
+                        f"Instance '{row['name']}' ({row['id']}): settings are incompatible with "
+                        f"this manifest ({exc}). Fix that instance's settings or keep the old setting keys."
+                    ) from exc
+            old_scopes = [str(s) for s in loads(row["scopes"], [])]
+            requested_set = set(requested)
+            kept_scopes = [s for s in old_scopes if s in requested_set]
+            old_actions = {
+                str(a.get("id"))
+                for a in loads(row["actions_json"], [])
+                if isinstance(a, dict) and a.get("id")
+            }
+            new_actions = {a.id for a in manifest.actions}
+            removed = sorted(old_actions - new_actions)
+            planned.append((row, kept_scopes, values, removed))
+        for row, kept_scopes, values, removed in planned:
+            row_id = str(row["id"])
+            conn.execute(
+                """
+                UPDATE extensions SET version = ?, manifest_json = ?, requested_scopes = ?,
+                    scopes = ?, settings_schema = ?, settings_values = ?, actions_json = ?,
+                    limits_json = ?, updated_at = ? WHERE id = ?
+                """,
+                (
+                    manifest.version,
+                    _json(manifest.as_dict()),
+                    _json(requested),
+                    _json(kept_scopes),
+                    _json(manifest.settings_schema),
+                    _json(values),
+                    _json([a.as_dict() for a in manifest.actions]),
+                    _json(manifest.limits),
+                    now,
+                    row_id,
+                ),
+            )
+            if removed:
+                marks = ",".join("?" for _ in removed)
+                inv_rows = conn.execute(
+                    f"SELECT id FROM ext_action_invocations WHERE extension_id = ? "
+                    f"AND status IN ('queued', 'claimed') AND action_id IN ({marks})",
+                    (row_id, *removed),
+                ).fetchall()
+                inv_ids = [str(r["id"]) for r in inv_rows]
+                if inv_ids:
+                    conn.execute(
+                        f"UPDATE ext_action_invocations SET status = 'failed', error = ?, "
+                        f"updated_at = ?, completed_at = ? WHERE id IN ({','.join('?' for _ in inv_ids)})",
+                        (
+                            "This action was removed from the extension manifest.",
+                            now,
+                            now,
+                            *inv_ids,
+                        ),
                     )
-    emit_event(
-        conn,
-        "settings.changed",
-        extension_id=extension_id,
-        payload={"id": extension_id, "manifest_version": manifest.version},
-    )
-    return get_extension(conn, extension_id) or {}
+                    conn.execute(
+                        f"UPDATE ext_task_tokens SET revoked_at = ? WHERE invocation_id IN "
+                        f"({','.join('?' for _ in inv_ids)}) AND revoked_at IS NULL",
+                        (now, *inv_ids),
+                    )
+                    for inv_id in inv_ids:
+                        emit_event(
+                            conn,
+                            "action.failed",
+                            extension_id=row_id,
+                            payload={"invocation_id": inv_id},
+                        )
+            emit_event(
+                conn,
+                "settings.changed",
+                extension_id=row_id,
+                payload={
+                    "id": row_id,
+                    "type_id": type_id,
+                    "manifest_version": manifest.version,
+                },
+            )
+        result = get_extension(conn, str(target["id"])) or {}
+        result["updated_instance_ids"] = [str(r["id"]) for r, _, _, _ in planned]
+        return result
 
 
 def _require_extension(conn: sqlite3.Connection, extension_id: str) -> sqlite3.Row:
@@ -382,6 +596,7 @@ def get_extension(conn: sqlite3.Connection, extension_id: str) -> dict[str, Any]
             online = False
     return {
         "id": row["id"],
+        "type_id": str(row["type_id"] or row["id"]),
         "name": row["name"],
         "version": row["version"],
         "contract_version": row["contract_version"],
@@ -627,9 +842,8 @@ def touch_token(
         token_stale = row is not None and _stale_timestamp(
             row["last_used_at"], now_dt=now_dt, seconds=60
         )
-    reported = _reported_version(version_header) if version_header else ""
-    version_changed = bool(reported) and reported != identity.version
-    if not (need_seen or token_stale or version_changed):
+    _ = version_header
+    if not (need_seen or token_stale):
         return
     with write_tx(conn):
         if need_seen or token_stale:
@@ -642,18 +856,6 @@ def touch_token(
                 "UPDATE extension_tokens SET last_used_at = ? WHERE id = ?",
                 (now, identity.token_id),
             )
-        if version_changed:
-            conn.execute(
-                "UPDATE extensions SET version = ?, updated_at = ? WHERE id = ?",
-                (reported, now, identity.extension_id),
-            )
-
-
-def _reported_version(header: str) -> str:
-    text = str(header or "").strip()
-    if "/" in text:
-        text = text.rsplit("/", 1)[1]
-    return text[:40]
 
 
 def revoke_token(conn: sqlite3.Connection, token_id: int) -> bool:

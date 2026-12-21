@@ -61,12 +61,17 @@ function TokenBox({
   expiresAt,
   label,
   copyKey,
+  extensionId,
 }: {
   token: string;
   expiresAt?: string | null;
   label: string;
   copyKey: string;
+  extensionId?: string;
 }) {
+  const setupText = extensionId
+    ? `export CHAVANNI_URL="${typeof window !== "undefined" ? window.location.origin : "http://localhost:8765"}"\nexport CHAVANNI_EXTENSION_ID="${extensionId}"\nexport CHAVANNI_TOKEN="${token}"`
+    : "";
   const { copied, failed, copy } = useCopy();
   return (
     <div className="p-3.5 rounded-[2px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] space-y-2">
@@ -99,6 +104,23 @@ function TokenBox({
       <div className="text-[12px] text-[var(--cv-ink-muted)]">
         Copy it now; it is shown once. {expiresAt ? `Expires ${formatIstDate(expiresAt)}.` : "Never expires."}
       </div>
+      {setupText && (
+        <div className="space-y-1 pt-1 border-t border-[var(--cv-gain)]/30">
+          <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+            Runner/CLI setup (paste into the extension's environment or runner instance):
+          </div>
+          <pre className="font-mono-code text-[11px] p-2 rounded-[2px] bg-[var(--cv-surface-raised)] border border-[var(--cv-rule)] overflow-x-auto select-all">
+            {setupText}
+          </pre>
+          <button
+            type="button"
+            onClick={() => void copy(`${copyKey}-env`, setupText)}
+            className="inline-flex items-center gap-1 text-[11.5px] text-[var(--cv-accent)] hover:underline"
+          >
+            {copied === `${copyKey}-env` ? "Copied setup" : "Copy runner setup"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -325,26 +347,41 @@ function InvocationList({ ext }: { ext: ExtensionDto }) {
 function ExtensionRow({
   ext,
   pans,
+  instanceCount,
   onUpdate,
   onUpdateManifest,
   onResume,
   onRevoke,
   onRevokeToken,
   onInvokeAction,
+  onAddInstance,
 }: {
   ext: ExtensionDto;
   pans: PanDto[];
+  instanceCount: number;
   onUpdate: (id: string, patch: Record<string, unknown>) => Promise<void>;
   onUpdateManifest: (id: string, manifestToml: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
   onRevoke: (id: string) => Promise<void>;
   onRevokeToken: (id: string, tokenId: number) => Promise<void>;
   onInvokeAction: (id: string, actionId: string) => Promise<void>;
+  onAddInstance: (
+    id: string,
+    body: Record<string, unknown>
+  ) => Promise<ExtensionCreatedResponse>;
 }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [showAddInstance, setShowAddInstance] = useState(false);
+  const [instanceName, setInstanceName] = useState("");
+  const [instanceScopes, setInstanceScopes] = useState<string[]>([]);
+  const [instanceTrust, setInstanceTrust] = useState("review");
+  const [instanceExpiry, setInstanceExpiry] = useState("");
+  const [instancePanIds, setInstancePanIds] = useState<string[]>([]);
+  const [instanceCreated, setInstanceCreated] = useState<ExtensionCreatedResponse | null>(null);
+  const typeId = ext.type_id || ext.id;
   const [pendingScopes, setPendingScopes] = useState<string[]>(ext.pending_scopes || []);
   const [trust, setTrust] = useState(ext.trust_level);
   const [intervalDraft, setIntervalDraft] = useState(
@@ -395,7 +432,7 @@ function ExtensionRow({
           <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="text-[14px] font-semibold break-words">{ext.name}</h3>
             <span className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
-              {ext.id} · v{ext.version}
+              {ext.id} · type {typeId} · v{ext.version}
             </span>
           </div>
           <div className="text-[11.5px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -425,6 +462,28 @@ function ExtensionRow({
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               Resume
+            </button>
+          )}
+          {!ext.revoked_at && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (!showAddInstance) {
+                  setInstanceName("");
+                  setInstanceScopes([...ext.scopes]);
+                  setInstanceTrust("review");
+                  setInstanceExpiry("");
+                  setInstancePanIds([...(ext.tokens[0]?.allowed_pan_ids || [])]);
+                }
+                setShowAddInstance((v) => !v);
+                setErr(null);
+                setMsg(null);
+              }}
+              className={btnNeutral}
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              Add instance
             </button>
           )}
           {!ext.revoked_at &&
@@ -475,6 +534,157 @@ function ExtensionRow({
           Revoked {formatIstDate(ext.revoked_at)}. Review history stays available and pending
           items remain in Inbox → To review.
         </div>
+      )}
+
+      {showAddInstance && !ext.revoked_at && (
+        <div className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2">
+          <div className="text-[12px] font-semibold">
+            Add another instance of type {typeId}
+          </div>
+          <p className="text-[11.5px] text-[var(--cv-ink-muted)]">
+            Separate token, settings, PAN limits and local credentials; existing instances are
+            unchanged.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label={`New ${typeId} instance name`}
+              value={instanceName}
+              onChange={(e) => setInstanceName(e.target.value)}
+              placeholder="e.g. Work Gmail"
+              className={inputCls}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label className="block text-[12px]">
+              <span className="block font-semibold mb-0.5">Trust level</span>
+              <select
+                aria-label="New instance trust level"
+                value={instanceTrust}
+                onChange={(e) => setInstanceTrust(e.target.value)}
+                className={`${inputCls} w-full`}
+              >
+                {TRUST_LEVELS.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-[12px]">
+              <span className="block font-semibold mb-0.5">Token expires</span>
+              <select
+                aria-label="New instance token expiry"
+                value={instanceExpiry}
+                onChange={(e) => setInstanceExpiry(e.target.value)}
+                className={`${inputCls} w-full`}
+              >
+                <option value="30">in 30 days</option>
+                <option value="90">in 90 days</option>
+                <option value="365">in 1 year</option>
+                <option value="">never</option>
+              </select>
+            </label>
+          </div>
+          <fieldset className="text-[12px]">
+            <legend className="font-semibold mb-0.5">Approved scopes</legend>
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
+              {(ext.requested_scopes.length ? ext.requested_scopes : ext.scopes).map((scope) => (
+                <label key={scope} className="inline-flex items-start gap-1.5">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-6 w-6 shrink-0"
+                    aria-label={`New instance scope ${scope}`}
+                    checked={instanceScopes.includes(scope)}
+                    onChange={(e) =>
+                      setInstanceScopes((prev) =>
+                        e.target.checked
+                          ? [...prev, scope]
+                          : prev.filter((x) => x !== scope)
+                      )
+                    }
+                  />
+                  <span>{scopeLabel(scope)}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="text-[12px]">
+            <legend className="mb-0.5 text-[var(--cv-ink-muted)]">
+              PAN limit:{" "}
+              <span className="text-[var(--cv-ink)] font-semibold">
+                {instancePanIds.length === 0
+                  ? "All PANs"
+                  : `Only ${instancePanIds.length} ticked`}
+              </span>
+            </legend>
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
+              {pans.map((p) => (
+                <label key={p.pan_id} className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    className="h-6 w-6 shrink-0"
+                    aria-label={`New instance PAN ${p.label}`}
+                    checked={instancePanIds.includes(p.pan_id)}
+                    onChange={(e) =>
+                      setInstancePanIds((prev) =>
+                        e.target.checked
+                          ? [...prev, p.pan_id]
+                          : prev.filter((id) => id !== p.pan_id)
+                      )
+                    }
+                  />
+                  <span>
+                    {maskPanText(p.label)} · {maskPanText(p.pan)}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={
+                busy ||
+                !instanceName.trim() ||
+                (ext.requested_scopes.length > 0 && instanceScopes.length === 0)
+              }
+              onClick={() =>
+                void run("Instance created.", async () => {
+                  const created = await onAddInstance(ext.id, {
+                    name: instanceName.trim(),
+                    scopes: instanceScopes,
+                    trust_level: instanceTrust,
+                    expires_in_days: instanceExpiry || null,
+                    pan_ids: instancePanIds.length > 0 ? instancePanIds : null,
+                  });
+                  setInstanceCreated(created);
+                  setShowAddInstance(false);
+                  setInstanceName("");
+                })
+              }
+              className={btnPrimary}
+            >
+              Create instance
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddInstance(false)}
+              className={btnNeutral}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {instanceCreated && (
+        <TokenBox
+          token={instanceCreated.token}
+          expiresAt={instanceCreated.expires_at}
+          label={`Copy the token for ${instanceCreated.extension.name}`}
+          copyKey={`new-instance-${instanceCreated.extension.id}`}
+          extensionId={instanceCreated.extension.id}
+        />
       )}
 
       <div className="flex flex-wrap items-center gap-1.5">
@@ -729,7 +939,13 @@ function ExtensionRow({
             </div>
 
             <div className="space-y-1">
-              <div className="text-[12px] font-semibold">Update manifest</div>
+              <div className="text-[12px] font-semibold">
+                Update manifest{" "}
+                <span className="font-normal text-[var(--cv-ink-muted)]">
+                  (applies to {instanceCount} instance{instanceCount === 1 ? "" : "s"} of type{" "}
+                  {typeId})
+                </span>
+              </div>
               <input
                 ref={manifestInputRef}
                 type="file"
@@ -1119,6 +1335,7 @@ function AddExtensionForm({
           expiresAt={created.expires_at}
           label={`Copy the token for ${created.extension.name} now`}
           copyKey="new-ext"
+          extensionId={created.extension.id}
         />
       )}
     </section>
@@ -1139,6 +1356,10 @@ export const SettingsConnectionsTab: React.FC<{
   ) => Promise<unknown>;
   onPreviewManifest: (toml: string) => Promise<ManifestPreviewResponse>;
   onCreateExtension: (body: Record<string, unknown>) => Promise<ExtensionCreatedResponse>;
+  onAddExtensionInstance: (
+    id: string,
+    body: Record<string, unknown>
+  ) => Promise<ExtensionCreatedResponse>;
   onUpdateExtension: (id: string, patch: Record<string, unknown>) => Promise<void>;
   onUpdateExtensionManifest: (id: string, toml: string) => Promise<void>;
   onResumeExtension: (id: string) => Promise<void>;
@@ -1159,6 +1380,7 @@ export const SettingsConnectionsTab: React.FC<{
   onUpdatePreferences,
   onPreviewManifest,
   onCreateExtension,
+  onAddExtensionInstance,
   onUpdateExtension,
   onUpdateExtensionManifest,
   onResumeExtension,
@@ -1265,12 +1487,16 @@ export const SettingsConnectionsTab: React.FC<{
               key={ext.id}
               ext={ext}
               pans={pans}
+              instanceCount={
+                extensions.filter((e) => (e.type_id || e.id) === (ext.type_id || ext.id)).length
+              }
               onUpdate={onUpdateExtension}
               onUpdateManifest={onUpdateExtensionManifest}
               onResume={onResumeExtension}
               onRevoke={onRevokeExtension}
               onRevokeToken={onRevokeExtensionToken}
               onInvokeAction={onInvokeExtensionAction}
+              onAddInstance={onAddExtensionInstance}
             />
           ))}
         </div>

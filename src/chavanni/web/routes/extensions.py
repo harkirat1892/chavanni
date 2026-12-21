@@ -1078,9 +1078,11 @@ def settings_create_extension(
     with _real_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
         name = body.get("name") or ""
+        source_extension_id = body.get("source_extension_id") or body.get("clone_from")
+        new_instance = bool(body.get("new_instance")) or bool(source_extension_id)
         manifest_toml = body.get("manifest_toml")
-        manifest_text = manifest_toml
-        if body.get("manifest_base64"):
+        manifest_text = manifest_toml if not source_extension_id else None
+        if body.get("manifest_base64") and not source_extension_id:
             import base64
 
             try:
@@ -1096,8 +1098,12 @@ def settings_create_extension(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not name and manifest_preview is not None:
             name = manifest_preview.id
+        if not name and source_extension_id:
+            source = ext_tokens.get_extension(conn, str(source_extension_id))
+            if source is not None:
+                name = f"{source['name']} instance"
         if not name:
-            raise HTTPException(status_code=400, detail="Give the extension a name or manifest.")
+            raise HTTPException(status_code=404 if source_extension_id else 400, detail="Give the extension a name or manifest." if not source_extension_id else "Source extension not found.")
         approved = body.get("scopes")
         if approved is None:
             approved = None  # register_extension defaults to all requested scopes
@@ -1125,8 +1131,68 @@ def settings_create_extension(
                 trust_level=str(body.get("trust_level") or "review"),
                 expires_at=expires_at,
                 allowed_pan_ids=body.get("pan_ids"),
+                pan_ids_provided="pan_ids" in body,
                 settings_values=body.get("settings_values") or None,
                 expected_interval_hours=body.get("expected_interval_hours"),
+                new_instance=new_instance,
+                source_extension_id=str(source_extension_id) if source_extension_id else None,
+                reconnect_id=str(body.get("reconnect_id") or body.get("reconnect_instance_id") or "")
+                or None,
+            )
+        except (ManifestError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "extension": ext,
+            "token_id": token_id,
+            "token": raw_token,
+            "token_prefix": raw_token[:12],
+            "expires_at": expires_at.isoformat() if expires_at else None,
+        }
+
+
+@router.post("/api/settings/extensions/{extension_id}/instances", tags=["extensions"])
+def settings_add_extension_instance(
+    extension_id: str, request: Request, body: JsonBody = None
+) -> dict[str, Any]:
+    """Add another independent instance of an existing extension type."""
+    body = body or {}
+    with _real_db(request) as (conn, cfg):
+        require_full_session(request, conn, cfg)
+        source = ext_tokens.get_extension(conn, extension_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="Extension not found.")
+        name = str(body.get("name") or f"{source['name']} instance").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Give this instance a name.")
+        approved = body.get("scopes")
+        if approved is not None:
+            try:
+                approved = normalize_scopes(approved)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        expires_at = None
+        if body.get("expires_in_days") not in (None, "", 0):
+            try:
+                days = int(body["expires_in_days"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="expires_in_days must be whole.") from exc
+            if not 1 <= days <= 3650:
+                raise HTTPException(status_code=400, detail="expires_in_days must be 1-3650.")
+            expires_at = datetime.now(UTC) + timedelta(days=days)
+        try:
+            ext, token_id, raw_token = ext_tokens.register_extension(
+                conn,
+                name=name,
+                label=body.get("label") or f"{name} instance",
+                approved_scopes=approved,
+                trust_level=str(body.get("trust_level") or "review"),
+                expires_at=expires_at,
+                allowed_pan_ids=body.get("pan_ids"),
+                pan_ids_provided="pan_ids" in body,
+                settings_values=body.get("settings_values") or None,
+                expected_interval_hours=body.get("expected_interval_hours"),
+                new_instance=True,
+                source_extension_id=extension_id,
             )
         except (ManifestError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

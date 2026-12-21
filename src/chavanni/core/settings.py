@@ -201,13 +201,13 @@ def create_mcp_token(
             conn.execute(
                 """
                 INSERT INTO extensions (
-                    id, name, version, contract_version, requested_scopes, scopes,
+                    id, type_id, name, version, contract_version, requested_scopes, scopes,
                     trust_level, manifest_json, settings_schema, settings_values,
                     actions_json, limits_json, created_at, updated_at
-                ) VALUES (?, ?, '0.1.0', 'chavanni/1', '["read:*"]', '["read:*"]',
+                ) VALUES (?, ?, ?, '0.1.0', 'chavanni/1', '["read:*"]', '["read:*"]',
                           'review', '{}', '{}', '{}', '[]', '{}', ?, ?)
                 """,
-                (ext_id, clean_label, now, now),
+                (ext_id, ext_id, clean_label, now, now),
             )
         if conn.execute(
             "SELECT 1 FROM extension_tokens WHERE token_hash = ?", (digest,)

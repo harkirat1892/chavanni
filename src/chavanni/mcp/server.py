@@ -2206,10 +2206,10 @@ def create_mcp_server(
                     conn.execute(
                         """
                         INSERT OR IGNORE INTO extensions (
-                            id, name, version, contract_version, requested_scopes, scopes,
+                            id, type_id, name, version, contract_version, requested_scopes, scopes,
                             trust_level, manifest_json, settings_schema, settings_values,
                             actions_json, limits_json, created_at, updated_at
-                        ) VALUES ('owner-mcp', 'AI agent (MCP)', 'stdio', 'chavanni/1', ?, ?, 'review',
+                        ) VALUES ('owner-mcp', 'owner-mcp', 'AI agent (MCP)', 'stdio', 'chavanni/1', ?, ?, 'review',
                                   '{}', '{}', '{}', '[]', '{}', ?, ?)
                         """,
                         (

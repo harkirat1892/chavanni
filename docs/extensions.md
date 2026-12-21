@@ -13,8 +13,15 @@ Every extension API call sends:
 ```http
 Authorization: Bearer chv_...
 Chavanni-Contract: chavanni/1
-Chavanni-Extension: <id>/<version>
+Chavanni-Extension: <instance-id>/<version>
 ```
+
+A manifest's `id` is the extension **type**; each connection is an **instance** with its own
+server-allocated id (the first is the type id, additional ones are `<type>-2`, `<type>-3`, …),
+token, scopes, PAN limit, settings, receipts and history. In Connections, **Add instance** creates
+another independent copy with its own setup snippet (`CHAVANNI_URL`, `CHAVANNI_EXTENSION_ID`,
+`CHAVANNI_TOKEN`); use the instance id in `Chavanni-Extension`. Updating a manifest applies to all
+instances of that type; new scopes wait for approval per instance.
 
 Scopes: `read:holdings`, `read:instruments.held` (no quantities), `read:prices`, `read:events`, `read:tax`, `read:reconcile`, `read:jobs`, `submit:files`, `submit:statements`, `propose:corporate_action`, `propose:account_link`, `propose:isin_map`, `publish:reports` (`read:*` covers all read scopes). A newer manifest version requesting extra scopes leaves them off until you approve them again.
 
