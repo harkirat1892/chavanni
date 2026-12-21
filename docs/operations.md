@@ -80,7 +80,7 @@ uv run chavanni restore ~/.local/share/chavanni/backups/daily/chavanni-YYYY-MM-D
 Docker Compose:
 
 ```bash
-docker compose stop web scheduler
+docker compose stop web scheduler runner
 docker compose run --rm web chavanni restore /data/backups/daily/chavanni-YYYY-MM-DD.db
 docker compose up -d
 ```

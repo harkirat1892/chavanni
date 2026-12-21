@@ -68,12 +68,6 @@ jobs:
         env:
           TZ: UTC
 
-      - name: Runner image smoke
-        run: |
-          docker build -f Dockerfile.runner -t chavanni-runner:ci .
-          docker run --rm chavanni-runner:ci chavanni-runner --help
-          docker run --rm --entrypoint git chavanni-runner:ci --version
-
       - name: Cross-repo runner official marketplace smoke
         run: |
           git clone --depth 1 https://github.com/shantanugoel/chavanni-extensions.git "$RUNNER_TEMP/extensions-repo"
@@ -176,7 +170,9 @@ jobs:
             docker compose down -v || true
           }
           trap cleanup EXIT
-          docker compose up -d --no-build web
+          docker run --rm chavanni:local chavanni-runner --help >/dev/null
+          docker run --rm --entrypoint git chavanni:local --version >/dev/null
+          docker compose up -d --no-build web runner
           for _ in $(seq 1 90); do
             if curl -sf http://localhost:8765/api/health >/dev/null; then
               break
@@ -185,6 +181,13 @@ jobs:
           done
           curl -sf http://localhost:8765/api/health >/dev/null
           SESSION="$(docker compose exec -T web chavanni auth create-session | tail -n 1)"
+          for _ in $(seq 1 30); do
+            if docker compose exec -T runner chavanni-runner status >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker compose exec -T runner chavanni-runner status >/dev/null
           python3 scripts/check_fresh_install.py http://localhost:8765 "$SESSION"
 
   # Business dates are IST whatever the server zone; run the tests in IST too.

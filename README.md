@@ -46,7 +46,7 @@ CHAVANNI_COOKIE_SECURE=0 uv run chavanni web --host 127.0.0.1 --port 8765
 
 Open `http://localhost:8765` and paste the bootstrap token to create your first passkey.
 
-**Option 2 — Docker Compose (web + scheduler):**
+**Option 2 — Docker Compose (web + scheduler + optional runner):**
 
 ```bash
 git clone https://github.com/shantanugoel/chavanni.git
@@ -58,7 +58,7 @@ docker compose up -d --build
 docker compose exec web chavanni auth bootstrap
 ```
 
-Open your configured domain and paste the bootstrap token. Prebuilt multi-arch images are published to the public GitHub Container Registry package `ghcr.io/shantanugoel/chavanni` on each release (for example `:0.3.2`, `:0.3` and `:latest`); set `CHAVANNI_IMAGE=ghcr.io/shantanugoel/chavanni:0.3.2` and run `docker compose up -d --no-build` to use one. For a local plain-HTTP trial without Caddy, see [Getting Started](docs/getting-started.md).
+Open your configured domain and paste the bootstrap token. The runner is included in the same image as a separate Compose service; see its authorized URL with `docker compose logs -f runner` (it binds `http://127.0.0.1:4310`). If you do not want it, remove the `runner` service or start only `web scheduler` with `docker compose up -d web scheduler`. Prebuilt multi-arch images are published to the public GitHub Container Registry package `ghcr.io/shantanugoel/chavanni` on each release (for example `:0.3.2`, `:0.3` and `:latest`); set `CHAVANNI_IMAGE=ghcr.io/shantanugoel/chavanni:0.3.2` and run `docker compose up -d --no-build` to use one. For a local plain-HTTP trial without Caddy, see [Getting Started](docs/getting-started.md).
 
 ## Documentation
 

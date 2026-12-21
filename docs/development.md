@@ -61,14 +61,15 @@ Binary files (NUL in first 8 KB) are skipped, so never commit raw statements.
 CHAVANNI_EXTENSIONS_DIR=/path/to/chavanni-extensions uv run pytest -q tests/runner/test_runner_official_marketplace.py
 ```
 
-- Runner container: `Dockerfile.runner` and `docker-compose.runner.yml`; the default `docker-compose.yml`
-  web/scheduler stack excludes the runner.
+- Runner container: same root `Dockerfile`/image as Chavanni, run as the `runner` service in
+  `docker-compose.yml` (host networking; remove the service if testing without it).
 
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `scripts/check.sh`, a second pytest pass under
-`TZ=Asia/Kolkata`, `Dockerfile.runner` image smoke, and the cross-repo official marketplace smoke against
-`chavanni-extensions` main. Fresh-install jobs verify direct and Docker installs.
+`TZ=Asia/Kolkata`, and the cross-repo official marketplace smoke against `chavanni-extensions` main.
+Fresh-install jobs verify direct installs and Docker Compose with the shared image, including runner
+command/status and the web app.
 
 ## Releases
 

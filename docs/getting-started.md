@@ -44,7 +44,7 @@ docker compose up -d --build
 docker compose exec web chavanni auth bootstrap   # paste this token on the setup screen
 ```
 
-With the default `.env`, open `https://chavanni.home.example.com` through Caddy. The `web` and `scheduler` services share the same image and host bind mounts. The scheduler starts with `docker compose up`; start only the web app with `docker compose up -d web`.
+With the default `.env`, open `https://chavanni.home.example.com` through Caddy. The `web`, `scheduler` and optional `runner` services share the same image and host bind mounts; `runner` uses host networking so its loopback-only UI is at `http://127.0.0.1:4310` (find its authorized URL in `docker compose logs runner`). Start only the web app with `docker compose up -d web`, omit `runner` from `docker compose up`, or remove the `runner` service from `docker-compose.yml` if you do not want it.
 
 ### Published container image
 
@@ -57,8 +57,9 @@ docker compose up -d --no-build
 docker compose exec web chavanni auth bootstrap
 ```
 
-With the default `.env`, open `https://chavanni.home.example.com` through Caddy. `web` and `scheduler` share
-the image and data/config mounts. `docker compose up -d web` starts only the web app.
+With the default `.env`, open `https://chavanni.home.example.com` through Caddy. `web`, `scheduler` and
+`runner` share the image and host mounts. `docker compose up -d web` starts only the web app; remove the
+`runner` service or select `web scheduler` if you do not want the runner.
 
 Published multi-arch image (`linux/amd64`, `linux/arm64`): `ghcr.io/shantanugoel/chavanni`, tagged `0.3.1`,
 `0.3` and `latest`. Set `CHAVANNI_IMAGE=ghcr.io/shantanugoel/chavanni:0.3.1` and run `docker compose up -d
@@ -140,13 +141,16 @@ the background; if it is **pending** or errors, use **Marketplaces → Refresh**
 4. **Step 3:** name the extension, enter any declared secret environment variables/working folder, and save/start.
 5. `auto_check_minutes` defaults to `0` (off); enable per extension in Connections.
 
-Docker runner (separate Compose file; default web stack is unchanged and host networking keeps the runner
-loopback-only):
+The runner is part of the regular `docker-compose.yml` and uses the same image. It runs with host
+networking (Linux or Docker Desktop with host networking enabled) so the loopback-only UI and Chavanni at
+`http://127.0.0.1:<CHAVANNI_PORT>` are reachable:
 
 ```bash
-docker compose -f docker-compose.runner.yml up -d --build
-docker compose -f docker-compose.runner.yml logs -f runner
+docker compose up -d --build
+docker compose logs -f runner
 ```
+
+Remove the `runner` service or start only `docker compose up -d web scheduler` if you do not want it.
 
 See [Runner](runner.md), [Marketplaces](marketplace.md) and [Extensions](extensions.md).
 

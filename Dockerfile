@@ -25,7 +25,7 @@ RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.12-slim-bookworm AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata git openssh-client \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 chavanni \
     && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin chavanni \

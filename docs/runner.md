@@ -157,19 +157,23 @@ instance with a missing command reports an actionable upgrade error.
 
 ## Docker / Compose
 
-`Dockerfile.runner` builds the runner image (includes `git`/`openssh-client` and Python deps
-`httpx`/`openpyxl`). The runner binds loopback only, so `docker-compose.runner.yml` uses host networking
-(Linux or Docker Desktop with host networking enabled):
+Chavanni's root `Dockerfile` includes `chavanni-runner`, `git`/`openssh-client` and Python deps
+`httpx`/`openpyxl`. The default `docker-compose.yml` runs the runner as a separate `runner` service from
+that same image, with host networking (Linux or Docker Desktop with host networking enabled) so its
+loopback-only UI and Chavanni at `http://127.0.0.1:<CHAVANNI_PORT>` are reachable:
 
 ```bash
-docker compose -f docker-compose.runner.yml up -d --build
-docker compose -f docker-compose.runner.yml logs -f runner
+docker compose up -d --build
+docker compose logs -f runner
 ```
+
+Open the authorized URL printed by the runner (`http://127.0.0.1:4310/#token=...`). Remove the `runner`
+service from `docker-compose.yml`, or start only `docker compose up -d web scheduler`, if you do not want
+it. Run runner CLI commands with `docker compose exec runner chavanni-runner ...`.
 
 State lives in volume `chavanni-runner-data` at `/data`. The official URL is baked in; tests/self-hosters may
 set `CHAVANNI_RUNNER_OFFICIAL_MARKETPLACE_URL` and must also set
 `CHAVANNI_RUNNER_TRUST_OFFICIAL_MARKETPLACE=1` to treat a non-default override as first-party trusted. Mount
 tool working folders into the container and set an instance working folder or use absolute container paths.
-The normal `docker-compose.yml` web/scheduler stack does not include the runner.
 
 See [Marketplaces and plugin authoring](marketplace.md) for plugin format and custom sources.
