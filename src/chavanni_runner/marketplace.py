@@ -8,8 +8,10 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
+import time
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -702,7 +704,37 @@ def meaning_looks_like_path(text: str) -> bool:
     return text.startswith(".") or "/" in text or os.sep in text
 
 
-def _stage_marketplace_source(store: RunnerStore, source: str, kind: str, staging: Path) -> None:
+def _terminate_subprocess(proc: subprocess.Popen[str]) -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.communicate(timeout=1.0)
+        return
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.communicate(timeout=1.0)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+
+
+def _stage_marketplace_source(
+    store: RunnerStore, source: str, kind: str, staging: Path, *, cancel_event: Any = None
+) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise RunnerError("Marketplace refresh was cancelled.")
     if kind == "path":
         path = Path(source).expanduser()
         if path.is_symlink():
@@ -711,6 +743,8 @@ def _stage_marketplace_source(store: RunnerStore, source: str, kind: str, stagin
             raise RunnerError(f"Marketplace source directory was not found: {path}")
         _safe_copy_tree(path, staging)
         _validate_tree_no_links(staging)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RunnerError("Marketplace refresh was cancelled.")
         return
     # git clone into a clean temporary directory; no shell, no submodules, no prompt.
     if staging.exists():
@@ -736,35 +770,49 @@ def _stage_marketplace_source(store: RunnerStore, source: str, kind: str, stagin
     if not staging.parent.exists():
         staging.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(staging.parent, 0o700)
+    proc: subprocess.Popen[str] | None = None
     try:
-        proc = subprocess.run(
-            [
-                "git",
-                "clone",
-                "--depth",
-                "1",
-                "--no-recurse-submodules",
-                "--",
-                source,
-                str(raw),
-            ],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
-        detail = _redact_source(str(exc))[:500]
-        raise RunnerError(f"Could not fetch marketplace: {detail}") from exc
-    try:
-        if proc.returncode != 0:
-            detail = _redact_source(
-                (proc.stderr or proc.stdout or "git clone failed").strip()[-500:]
+        try:
+            proc = subprocess.Popen(
+                [
+                    "git",
+                    "clone",
+                    "--depth",
+                    "1",
+                    "--no-recurse-submodules",
+                    "--",
+                    source,
+                    str(raw),
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=(os.name == "posix"),
             )
+        except (OSError, ValueError) as exc:
+            detail = _redact_source(str(exc))[:500]
+            raise RunnerError(f"Could not fetch marketplace: {detail}") from exc
+        deadline = time.monotonic() + 180.0
+        stdout = stderr = ""
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                _terminate_subprocess(proc)
+                raise RunnerError("Marketplace refresh was cancelled.")
+            try:
+                stdout, stderr = proc.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    _terminate_subprocess(proc)
+                    raise RunnerError("Could not fetch marketplace: git clone timed out.") from None
+        if proc.returncode != 0:
+            detail = _redact_source((stderr or stdout or "git clone failed").strip()[-500:])
             detail = detail.replace(source, _redact_source(source))
             raise RunnerError(f"Could not fetch marketplace: {detail}")
+        if cancel_event is not None and cancel_event.is_set():
+            raise RunnerError("Marketplace refresh was cancelled.")
         git_dir = raw / ".git"
         if git_dir.is_symlink():
             raise RunnerError("Refusing symbolic link .git directory in marketplace clone.")
@@ -773,9 +821,20 @@ def _stage_marketplace_source(store: RunnerStore, source: str, kind: str, stagin
         _validate_tree_no_links(raw)
         _safe_copy_tree(raw, staging)
         _validate_tree_no_links(staging)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RunnerError("Marketplace refresh was cancelled.")
+    except RunnerError:
+        raise
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        detail = _redact_source(str(exc))[:500]
+        raise RunnerError(f"Could not fetch marketplace: {detail}") from exc
     finally:
+        if proc is not None and proc.poll() is None:
+            _terminate_subprocess(proc)
         if raw.exists():
             shutil.rmtree(raw, ignore_errors=True)
+        if cancel_event is not None and cancel_event.is_set() and staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _validate_new_marketplace_against_state(
@@ -973,13 +1032,10 @@ def _official_error(source: str, exc: object) -> str:
     return detail[:500]
 
 
-def _migrate_conflicting_custom_names(store: RunnerStore, state: dict[str, Any]) -> bool:
-    """Rename legacy custom marketplaces that used official-reserved names.
-
-    Older pre-release runners allowed custom names like 'chavanni-extensions' or
-    'official-chavanni-extensions'. Rename them and their installed-plugin references so
-    they stay independent custom marketplaces and can never alias the official source.
-    """
+def _migrate_conflicting_custom_names(
+    store: RunnerStore, state: dict[str, Any]
+) -> tuple[bool, list[tuple[Path, Path]]]:
+    """Rename legacy custom marketplaces that used official-reserved names."""
     conflicts = {OFFICIAL_MARKETPLACE_NAME, OFFICIAL_CACHE_NAME}
     used = {
         str(r.get("name"))
@@ -988,93 +1044,122 @@ def _migrate_conflicting_custom_names(store: RunnerStore, state: dict[str, Any])
     }
     changed = False
     renames: dict[str, str] = {}
-    for rec in state.get("marketplaces", []):
-        if not isinstance(rec, dict):
-            continue
-        old = str(rec.get("name") or "")
-        if old not in conflicts:
-            continue
-        base = f"custom-{old}"[:48]
-        new = base
-        n = 2
-        while new in used or new in conflicts or new in _RESERVED_MARKETPLACE_NAMES:
-            new = f"{base}-{n}"[:56]
-            n += 1
-        old_path = store.marketplace_cache(old)
-        new_path = store.marketplace_cache(new)
-        old_root = old_path.parent
-        new_root = new_path.parent
-        if old_root.is_symlink() or new_root.is_symlink():
-            raise RunnerError("Refusing to migrate a symbolic linked marketplace cache.")
-        if old_root.is_dir():
-            new_root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if new_root.exists():
-                raise RunnerError(f"Marketplace cache already exists for '{new}'.")
-            os.replace(old_root, new_root)
-        rec["name"] = new
-        used.add(new)
-        renames[old] = new
-        changed = True
-    if renames:
-        for plugin in state.get("plugins", []):
-            if not isinstance(plugin, dict) or plugin.get("official") is True:
+    moves: list[tuple[Path, Path]] = []
+    try:
+        for rec in state.get("marketplaces", []):
+            if not isinstance(rec, dict):
                 continue
-            old_market = str(plugin.get("marketplace") or "")
-            if old_market in renames:
-                plugin["marketplace"] = renames[old_market]
-    return changed
+            old = str(rec.get("name") or "")
+            if old not in conflicts:
+                continue
+            base = f"custom-{old}"[:48]
+            new = base
+            n = 2
+            while new in used or new in conflicts or new in _RESERVED_MARKETPLACE_NAMES:
+                new = f"{base}-{n}"[:56]
+                n += 1
+            old_root = store.marketplace_cache(old).parent
+            new_root = store.marketplace_cache(new).parent
+            if old_root.is_symlink() or new_root.is_symlink():
+                raise RunnerError("Refusing to migrate a symbolic linked marketplace cache.")
+            if new_root.exists() or new_root.is_symlink():
+                raise RunnerError(f"Marketplace cache already exists for '{new}'.")
+            if old_root.is_dir():
+                new_root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                os.replace(old_root, new_root)
+                moves.append((old_root, new_root))
+            rec["name"] = new
+            used.add(new)
+            renames[old] = new
+            changed = True
+        if renames:
+            for plugin in state.get("plugins", []):
+                if not isinstance(plugin, dict) or plugin.get("official") is True:
+                    continue
+                old_market = str(plugin.get("marketplace") or "")
+                if old_market in renames:
+                    plugin["marketplace"] = renames[old_market]
+    except BaseException:
+        for old_root, new_root in reversed(moves):
+            try:
+                if new_root.exists():
+                    os.replace(new_root, old_root)
+            except OSError:
+                pass
+        raise
+    return changed, moves
+
 
 
 def ensure_official_marketplace(store: RunnerStore) -> dict[str, Any]:
     """Register the configured official marketplace without touching the network."""
     source, trusted = official_marketplace_config()
-    kind = _detect_source(source)
+    try:
+        kind = _detect_source(source)
+    except RunnerError:
+        # Keep startup usable with a malformed override; refresh records the sanitized error.
+        kind = (
+            "git"
+            if source.startswith(("https://", "ssh://", "git@"))
+            else "path"
+        )
     with store._file_lock():
         state = store._load_locked()
-        changed = _migrate_conflicting_custom_names(store, state)
-        rec = state.get("official_marketplace")
-        now = _utc()
-        if not isinstance(rec, dict):
-            rec = {
-                "source": source,
-                "kind": kind,
-                "trusted": trusted,
-                "status": "pending",
-                "error": None,
-                "added_at": now,
-                "updated_at": None,
-            }
-            state["official_marketplace"] = rec
-            changed = True
-        elif (
-            rec.get("source") != source
-            or rec.get("kind") != kind
-            or bool(rec.get("trusted")) != trusted
-        ):
-            # Never expose cached content from a different official source/trust setting.
-            rec.update(
-                {
+        moved: list[tuple[Path, Path]] = []
+        try:
+            changed, migrations = _migrate_conflicting_custom_names(store, state)
+            moved.extend(migrations)
+            rec = state.get("official_marketplace")
+            now = _utc()
+            if not isinstance(rec, dict):
+                rec = {
                     "source": source,
                     "kind": kind,
                     "trusted": trusted,
                     "status": "pending",
                     "error": None,
+                    "added_at": now,
                     "updated_at": None,
                 }
-            )
-            changed = True
-        elif rec.get("status") == "ready":
-            try:
-                _validate_marketplace_root(
-                    store.official_cache(), require_canonical_name=True
-                )
-            except RunnerError as exc:
-                rec["status"] = "error"
-                rec["error"] = _official_error(source, exc)
+                state["official_marketplace"] = rec
                 changed = True
-        if changed:
-            store._save_locked(state)
-        return dict(rec)
+            elif (
+                rec.get("source") != source
+                or rec.get("kind") != kind
+                or bool(rec.get("trusted")) != trusted
+            ):
+                # Never expose cached content from a different official source/trust setting.
+                rec.update(
+                    {
+                        "source": source,
+                        "kind": kind,
+                        "trusted": trusted,
+                        "status": "pending",
+                        "error": None,
+                        "updated_at": None,
+                    }
+                )
+                changed = True
+            elif rec.get("status") == "ready":
+                try:
+                    _validate_marketplace_root(
+                        store.official_cache(), require_canonical_name=True
+                    )
+                except RunnerError as exc:
+                    rec["status"] = "error"
+                    rec["error"] = _official_error(source, exc)
+                    changed = True
+            if changed:
+                store._save_locked(state)
+            return dict(rec)
+        except BaseException:
+            for old_root, new_root in reversed(moved):
+                try:
+                    if new_root.exists():
+                        os.replace(new_root, old_root)
+                except OSError:
+                    pass
+            raise
 
 
 def _record_official_refresh_failure(
@@ -1111,7 +1196,9 @@ def _record_official_refresh_failure(
             pass
 
 
-def refresh_official_marketplace(store: RunnerStore) -> dict[str, Any]:
+def refresh_official_marketplace(
+    store: RunnerStore, *, cancel_event: Any = None
+) -> dict[str, Any]:
     """Fetch/update the official marketplace outside the state lock; preserve last valid cache."""
     snapshot = ensure_official_marketplace(store)
     source = str(snapshot["source"])
@@ -1120,9 +1207,11 @@ def refresh_official_marketplace(store: RunnerStore) -> dict[str, Any]:
     staging = store.home / "marketplaces" / f".official-{secrets.token_hex(4)}"
     try:
         try:
-            _stage_marketplace_source(store, source, kind, staging)
+            _stage_marketplace_source(store, source, kind, staging, cancel_event=cancel_event)
             spec = _validate_marketplace_root(staging, require_canonical_name=True)
         except RunnerError as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RunnerError("Marketplace refresh was cancelled.") from exc
             error = _official_error(source, exc)
             _record_official_refresh_failure(
                 store, source=source, kind=kind, trusted=trusted, error=error
@@ -1146,9 +1235,9 @@ def refresh_official_marketplace(store: RunnerStore) -> dict[str, Any]:
                     store, state, OFFICIAL_MARKETPLACE_NAME, spec, replace_existing=True
                 )
                 final = store.official_cache()
-                if final.parent.is_symlink() or (store.home / "marketplaces").is_symlink():
+                if final.parent.is_symlink() or (store.home / "official-marketplace").is_symlink():
                     raise RunnerError(
-                        "Refusing to use a symbolic link in the marketplaces folder."
+                        "Refusing to use a symbolic link in the official marketplace folder."
                     )
                 final.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 os.chmod(final.parent, 0o700)
@@ -1182,6 +1271,8 @@ def refresh_official_marketplace(store: RunnerStore) -> dict[str, Any]:
                     shutil.rmtree(old, ignore_errors=True)
                 return {**rec, "name": OFFICIAL_MARKETPLACE_NAME}
         except (RunnerError, OSError) as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RunnerError("Marketplace refresh was cancelled.") from exc
             error = _official_error(source, exc)
             _record_official_refresh_failure(
                 store, source=source, kind=kind, trusted=trusted, error=error

@@ -94,7 +94,7 @@ The runner home (default `~/.config/chavanni-runner`, or `CHAVANNI_RUNNER_HOME` 
 - `instances/<id>.env.json` — that instance's Chavanni token and declared secret environment variables;
 - `logs/<id>.log` and `.log.1` — redacted, bounded logs (512 KB per file, rotated once);
 - `plugins/` — immutable installed plugin snapshots;
-- `marketplaces/` — copied/refreshed marketplace catalogue snapshots, including the official marketplace cache.
+- `marketplaces/` — custom marketplace snapshots; `official-marketplace/` — official marketplace cache (separate from custom names).
 
 Secrets are never returned by the API, and secret fields start blank in the UI; editing shows whether a value is currently set, and leaving it blank keeps it. Logs redact the instance token and declared secret values, but logs can still contain other output from a plugin, so treat the runner home as private.
 

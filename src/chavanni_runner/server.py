@@ -60,6 +60,7 @@ class RunnerServer:
             official = mkt.ensure_official_marketplace(store)
             self.httpd = _DaemonHTTPServer((self.host, int(port)), _Handler)
             self.httpd.daemon = self
+            self._official_cancel = threading.Event()
             self._official_thread: threading.Thread | None = None
             if auto_refresh_official and official.get("status") == "pending":
                 self._official_thread = threading.Thread(
@@ -89,7 +90,9 @@ class RunnerServer:
 
     def _refresh_official_safe(self) -> None:
         try:
-            mkt.refresh_official_marketplace(self.store)
+            mkt.refresh_official_marketplace(
+                self.store, cancel_event=self._official_cancel
+            )
         except RunnerError:
             pass
 
@@ -146,6 +149,16 @@ class RunnerServer:
             self._serving = False
 
     def stop(self) -> None:
+        cancel = getattr(self, "_official_cancel", None)
+        if cancel is not None:
+            cancel.set()
+        official_thread = getattr(self, "_official_thread", None)
+        if official_thread is not None:
+            try:
+                official_thread.join(timeout=5.0)
+            except Exception:  # noqa: BLE001
+                pass
+            self._official_thread = None
         if self._serving:
             try:
                 self.httpd.shutdown()

@@ -977,3 +977,35 @@ def test_legacy_bundled_command_gives_actionable_upgrade_error(tmp_path: Path):
             assert "old bundled marketplace" in message and "upgrade" in message
     finally:
         server.stop()
+
+
+def test_stop_cancels_inflight_official_git_clone_and_cleans_staging(tmp_path: Path, monkeypatch):
+    marker = tmp_path / "git-started"
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text(f"#!/bin/sh\ntouch '{marker}'\nsleep 30\n")
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv(
+        "CHAVANNI_RUNNER_OFFICIAL_MARKETPLACE_URL",
+        "https://example.test/example/market.git",
+    )
+    monkeypatch.setenv("CHAVANNI_RUNNER_TRUST_OFFICIAL_MARKETPLACE", "1")
+    store = RunnerStore(tmp_path / "home")
+    server = RunnerServer(
+        store,
+        port=0,
+        auto_refresh_official=True,
+        supervisor_options={"restart_base": 0.05, "restart_max": 0.2, "max_restarts": 2},
+    )
+    thread = server._official_thread
+    assert thread is not None
+    _wait(lambda: marker.exists(), timeout=8.0, interval=0.02)
+    assert thread.is_alive()
+    started = time.monotonic()
+    server.stop()
+    assert time.monotonic() - started < 4.0
+    assert not thread.is_alive()
+    leftovers = list((store.home / "marketplaces").glob(".official-*"))
+    assert leftovers == []

@@ -401,7 +401,7 @@ def test_malformed_metadata_errors_are_runner_errors_and_store_states_are_valida
     def no_git(*args, **kwargs):
         raise FileNotFoundError("git not found")
 
-    monkeypatch.setattr(mkt.subprocess, "run", no_git)
+    monkeypatch.setattr(mkt.subprocess, "Popen", no_git)
     with pytest.raises(RunnerError, match="Could not fetch marketplace"):
         mkt.add_marketplace(store, "gitfail", "https://example.test/market.git")
     tree = tmp_path / "tree"
@@ -523,3 +523,53 @@ def test_legacy_custom_marketplaces_using_reserved_names_are_isolated(tmp_path: 
     assert by_id["custom-a"]["marketplace"] != by_id["custom-b"]["marketplace"]
     assert by_id["mail-fetcher"]["marketplace"] == runner_config.OFFICIAL_MARKETPLACE_NAME
     assert by_id["mail-fetcher"]["official"] is True and by_id["mail-fetcher"]["trusted"] is True
+
+
+def test_invalid_official_source_override_is_nonfatal_and_surfaced(tmp_path: Path, monkeypatch):
+    store = _store(tmp_path)
+    monkeypatch.setenv(runner_config.ENV_OFFICIAL_MARKETPLACE_URL, "not a valid source")
+    monkeypatch.setenv(runner_config.ENV_TRUST_OFFICIAL_MARKETPLACE, "0")
+    _write_marketplace(tmp_path / "custom")
+    mkt.add_marketplace(store, "custom", str(tmp_path / "custom"))
+    official = mkt.list_marketplaces(store)[0]
+    assert official["name"] == runner_config.OFFICIAL_MARKETPLACE_NAME
+    assert official["status"] == "pending" and official["plugin_count"] == 0
+    assert {p["id"] for p in mkt.list_plugins(store)} == {"demo-ext"}
+    with pytest.raises(RunnerError, match="not be symbolic|not found|Could not"):
+        mkt.refresh_official_marketplace(store)
+    official = mkt.list_marketplaces(store)[0]
+    assert official["status"] == "error" and official["error"]
+    # Local custom state still works.
+    mkt.install_plugin(store, "demo-ext", trust_external=True)
+
+
+def test_conflicting_custom_name_migration_rolls_back_if_state_save_fails(tmp_path: Path, monkeypatch):
+    import shutil
+
+    store = _store(tmp_path)
+    source = tmp_path / "old-custom"
+    _write_marketplace(source)
+    shutil.copytree(source, store.home / "marketplaces" / runner_config.OFFICIAL_MARKETPLACE_NAME / "snapshot")
+    state = store.load()
+    state["marketplaces"].append(
+        {"name": runner_config.OFFICIAL_MARKETPLACE_NAME, "source": str(source), "kind": "path"}
+    )
+    store.save(state)
+    original_save = store._save_locked
+
+    def fail_save(state):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save_locked", fail_save)
+    with pytest.raises(OSError):
+        mkt.ensure_official_marketplace(store)
+    monkeypatch.setattr(store, "_save_locked", original_save)
+    old_root = store.home / "marketplaces" / runner_config.OFFICIAL_MARKETPLACE_NAME
+    renamed_root = store.home / "marketplaces" / f"custom-{runner_config.OFFICIAL_MARKETPLACE_NAME}"
+    assert old_root.is_dir() and not renamed_root.exists()
+    loaded = store.load()
+    assert [m["name"] for m in loaded["marketplaces"]] == [runner_config.OFFICIAL_MARKETPLACE_NAME]
+    mkt.ensure_official_marketplace(store)
+    loaded = store.load()
+    assert loaded["marketplaces"][0]["name"] != runner_config.OFFICIAL_MARKETPLACE_NAME
+    assert not old_root.exists() and renamed_root.is_dir()
