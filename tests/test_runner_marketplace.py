@@ -526,24 +526,27 @@ def test_legacy_custom_marketplaces_using_reserved_names_are_isolated(tmp_path: 
 
 
 def test_invalid_official_source_override_is_nonfatal_and_surfaced(tmp_path: Path, monkeypatch):
-    store = _store(tmp_path)
-    monkeypatch.setenv(
-        runner_config.ENV_OFFICIAL_MARKETPLACE_URL,
-        "~nonexistent_chavanni_user/marketplace",
-    )
     monkeypatch.setenv(runner_config.ENV_TRUST_OFFICIAL_MARKETPLACE, "0")
     _write_marketplace(tmp_path / "custom")
-    mkt.add_marketplace(store, "custom", str(tmp_path / "custom"))
-    official = mkt.list_marketplaces(store)[0]
-    assert official["name"] == runner_config.OFFICIAL_MARKETPLACE_NAME
-    assert official["status"] == "pending" and official["plugin_count"] == 0
-    assert {p["id"] for p in mkt.list_plugins(store)} == {"demo-ext"}
-    with pytest.raises(RunnerError, match="not be symbolic|not found|Could not"):
-        mkt.refresh_official_marketplace(store)
-    official = mkt.list_marketplaces(store)[0]
-    assert official["status"] == "error" and official["error"]
-    # Local custom state still works.
-    mkt.install_plugin(store, "demo-ext", trust_external=True)
+    for index, bad in enumerate(
+        (
+            "~nonexistent_chavanni_user/marketplace",
+            str(tmp_path / ("a" * 300)),
+        )
+    ):
+        store = _store(tmp_path / f"home-{index}")
+        monkeypatch.setenv(runner_config.ENV_OFFICIAL_MARKETPLACE_URL, bad)
+        mkt.add_marketplace(store, "custom", str(tmp_path / "custom"))
+        official = mkt.list_marketplaces(store)[0]
+        assert official["name"] == runner_config.OFFICIAL_MARKETPLACE_NAME
+        assert official["status"] == "pending" and official["plugin_count"] == 0
+        assert {p["id"] for p in mkt.list_plugins(store)} == {"demo-ext"}
+        with pytest.raises(RunnerError):
+            mkt.refresh_official_marketplace(store)
+        official = mkt.list_marketplaces(store)[0]
+        assert official["status"] == "error" and official["error"]
+        # Local custom state still works.
+        mkt.install_plugin(store, "demo-ext", trust_external=True)
 
 
 def test_conflicting_custom_name_migration_rolls_back_if_state_save_fails(tmp_path: Path, monkeypatch):

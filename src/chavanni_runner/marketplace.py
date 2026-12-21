@@ -469,7 +469,7 @@ def _official_entry(store: RunnerStore, rec: dict[str, Any]) -> dict[str, Any]:
             spec = _validate_marketplace_root(
                 store.official_cache(), require_canonical_name=True
             )
-        except RunnerError as exc:
+        except (RunnerError, OSError) as exc:
             status = "error"
             error = str(exc)
             spec = None
@@ -501,7 +501,7 @@ def _official_spec_for_state(store: RunnerStore, state: dict[str, Any]) -> dict[
         return _validate_marketplace_root(
             store.official_cache(), require_canonical_name=True
         )
-    except RunnerError:
+    except (RunnerError, OSError):
         return None
 
 
@@ -742,11 +742,13 @@ def _stage_marketplace_source(
     if kind == "path":
         try:
             path = Path(source).expanduser()
+            is_link = path.is_symlink()
+            is_dir = path.is_dir()
         except (RuntimeError, OSError, ValueError) as exc:
             raise RunnerError(f"Marketplace source path is invalid: {exc}") from exc
-        if path.is_symlink():
+        if is_link:
             raise RunnerError("Marketplace source path must not be a symbolic link.")
-        if not path.is_dir():
+        if not is_dir:
             raise RunnerError(f"Marketplace source directory was not found: {path}")
         _safe_copy_tree(path, staging)
         _validate_tree_no_links(staging)
@@ -1152,7 +1154,7 @@ def ensure_official_marketplace(store: RunnerStore) -> dict[str, Any]:
                     _validate_marketplace_root(
                         store.official_cache(), require_canonical_name=True
                     )
-                except RunnerError as exc:
+                except (RunnerError, OSError) as exc:
                     rec["status"] = "error"
                     rec["error"] = _official_error(source, exc)
                     changed = True
@@ -1193,7 +1195,7 @@ def _record_official_refresh_failure(
                 _validate_marketplace_root(
                     store.official_cache(), require_canonical_name=True
                 )
-            except RunnerError:
+            except (RunnerError, OSError):
                 keep_ready = False
         rec["status"] = "ready" if keep_ready else "error"
         rec["error"] = error
@@ -1216,7 +1218,7 @@ def refresh_official_marketplace(
         try:
             _stage_marketplace_source(store, source, kind, staging, cancel_event=cancel_event)
             spec = _validate_marketplace_root(staging, require_canonical_name=True)
-        except RunnerError as exc:
+        except (RunnerError, OSError) as exc:
             if cancel_event is not None and cancel_event.is_set():
                 raise RunnerError("Marketplace refresh was cancelled.") from exc
             error = _official_error(source, exc)
