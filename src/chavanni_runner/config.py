@@ -26,7 +26,13 @@ def official_marketplace_config() -> tuple[str, bool]:
         "true",
         "yes",
     )
-    path = Path(override).expanduser()
-    if path.is_absolute() or path.exists() or override.startswith("."):
-        return str(path.resolve()), trusted
+    try:
+        path = Path(override).expanduser()
+        resolved = path.resolve()
+        is_path = path.is_absolute() or path.exists() or override.startswith(".")
+    except (RuntimeError, OSError, ValueError):
+        # Keep a malformed path override non-fatal; the marketplace layer records the error.
+        return override, trusted
+    if is_path:
+        return str(resolved), trusted
     return override, trusted

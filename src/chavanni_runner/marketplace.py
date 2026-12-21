@@ -692,8 +692,12 @@ def _detect_source(source: str) -> str:
         raise RunnerError("Marketplace source is required (local path or git URL).")
     if text.startswith("https://") or text.startswith("ssh://") or text.startswith("git@"):
         return "git"
-    path = Path(text).expanduser()
-    if path.is_absolute() or path.exists() or meaning_looks_like_path(text):
+    try:
+        path = Path(text).expanduser()
+        is_path = path.is_absolute() or path.exists() or meaning_looks_like_path(text)
+    except (RuntimeError, OSError, ValueError):
+        is_path = True
+    if is_path:
         return "path"
     raise RunnerError(
         "Marketplace source must be an existing local directory or an https/ssh git URL."
@@ -736,7 +740,10 @@ def _stage_marketplace_source(
     if cancel_event is not None and cancel_event.is_set():
         raise RunnerError("Marketplace refresh was cancelled.")
     if kind == "path":
-        path = Path(source).expanduser()
+        try:
+            path = Path(source).expanduser()
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise RunnerError(f"Marketplace source path is invalid: {exc}") from exc
         if path.is_symlink():
             raise RunnerError("Marketplace source path must not be a symbolic link.")
         if not path.is_dir():

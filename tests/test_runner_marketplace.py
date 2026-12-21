@@ -527,7 +527,10 @@ def test_legacy_custom_marketplaces_using_reserved_names_are_isolated(tmp_path: 
 
 def test_invalid_official_source_override_is_nonfatal_and_surfaced(tmp_path: Path, monkeypatch):
     store = _store(tmp_path)
-    monkeypatch.setenv(runner_config.ENV_OFFICIAL_MARKETPLACE_URL, "not a valid source")
+    monkeypatch.setenv(
+        runner_config.ENV_OFFICIAL_MARKETPLACE_URL,
+        "~nonexistent_chavanni_user/marketplace",
+    )
     monkeypatch.setenv(runner_config.ENV_TRUST_OFFICIAL_MARKETPLACE, "0")
     _write_marketplace(tmp_path / "custom")
     mkt.add_marketplace(store, "custom", str(tmp_path / "custom"))
