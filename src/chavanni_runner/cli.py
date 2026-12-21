@@ -151,6 +151,22 @@ def _cmd_marketplace(args: argparse.Namespace) -> int:
 
 
 def _cmd_plugin(args: argparse.Namespace) -> int:
+    if args.action == "manifest":
+        data = _request(args, "GET", "/api/plugins")
+        item = next(
+            (p for p in data.get("available", []) if str(p.get("id")) == args.id),
+            None,
+        ) or next(
+            (p for p in data.get("installed", []) if str(p.get("id")) == args.id),
+            None,
+        )
+        if item is None:
+            raise RunnerError(f"Plugin '{args.id}' was not found in the configured marketplaces.")
+        text = str(item.get("manifest_toml") or "")
+        if not text:
+            raise RunnerError(f"Plugin '{args.id}' has no manifest available.")
+        print(text, end="")
+        return 0
     if args.action == "list":
         data = _request(args, "GET", "/api/plugins")
         for item in data.get("available", []):
@@ -301,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     p_plug = sub.add_parser("plugin", help="Browse/install plugins")
     plug_sub = p_plug.add_subparsers(dest="action", required=True)
     plug_sub.add_parser("list")
+    p_manifest = plug_sub.add_parser("manifest", help="Print a plugin manifest for Connections")
+    p_manifest.add_argument("id")
     for action in ("install", "upgrade"):
         p_inst = plug_sub.add_parser(action)
         p_inst.add_argument("id")

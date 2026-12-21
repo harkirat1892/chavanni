@@ -6,6 +6,7 @@
 | --- | --- |
 | `~/.local/share/chavanni/` (`CHAVANNI_DATA_DIR`) | `chavanni.db` and SQLite WAL sidecars, `imports/`, `backups/`, `locks/`, `sample/`, `active-mode` |
 | `~/.config/chavanni/` (`CHAVANNI_CONFIG_DIR`) | `config.toml`, `master.key`, `installation_id`, optional `chavanni.env` for systemd |
+| `~/.config/chavanni-runner/` (`CHAVANNI_RUNNER_HOME`, optional runner only) | Private runner state, API token, marketplace/plugin snapshots, logs and per-instance secret files; not part of core data or backups |
 
 Folders are created `0700` and files `0600`. Every `chavanni` command sets a `077` umask first, and startup removes group/other permissions from looser files under the database, config, `imports/`, `backups/` and `locks/` without changing the owner's permissions. It never touches unrelated files in a shared folder. A file owned by another user is reported, not modified.
 
@@ -26,7 +27,7 @@ Your ledger, statements and PANs stay in your local database. Chavanni does down
 | **mfapi.in** | `sync-historical-nav` (also `sync-all`, and immediate refresh after adding an unpriced fund or ETF) | **AMFI scheme code of each mutual fund or ETF you hold**, one request per fund | **Yes**, unless per-holding lookups are off |
 | **Yahoo Finance** | `sync-historical-equity` (also `sync-all`, and immediate refresh after adding an unpriced stock, ETF or SGB) | **Ticker of each stock, ETF or SGB you hold**, one request per ticker | **Yes**, unless per-holding lookups are off |
 
-Every service also sees your IP address and request time. No request carries a PAN, name, amount or quantity. **Sample mode** never runs feeds, scheduled jobs or price refreshes, so it makes no network requests.
+Every service also sees your IP address and request time. No request carries a PAN, name, amount or quantity. **Sample mode** never runs feeds, scheduled jobs or price refreshes, so it makes no network requests. If you run the optional extension runner, it separately fetches the official/custom marketplace Git repositories and installed plugins (for example mail fetcher contacts your IMAP server); the runner's `.env`/secrets stay local and are never sent to Chavanni.
 
 ### Turning off per-holding lookups
 
@@ -58,7 +59,7 @@ Backups live under `<data_dir>/backups/`:
 | `pre-migration/` | `chavanni migrate` or a service upgrading an older schema, named `chavanni-v<old>-to-v<new>-<time>.db` | all |
 | `pre-restore/` | `chavanni restore`, holding the database, master key, config, installation id and raw statements as they were before restore | all |
 
-Every local copy uses SQLite's online backup API and passes `PRAGMA integrity_check` before being kept. Daily, monthly and second-folder copies are **database copies only** — they do not include the master key (so saved CAS passwords will not work), `config.toml` or raw statements. Use an encrypted full backup to move or fully recover those.
+Every local copy uses SQLite's online backup API and passes `PRAGMA integrity_check` before being kept. Daily, monthly and second-folder copies are **database copies only** — they do not include the master key (so saved CAS passwords will not work), `config.toml` or raw statements. Use an encrypted full backup to move or fully recover those. Core backups and restores also do **not** include `~/.config/chavanni-runner/` (runner API token, per-instance extension tokens/environment secrets, plugin snapshots and logs); back that folder up separately or recreate runner instances from Chavanni Connections after restoring core.
 
 If the database being replaced by a restore is itself damaged, its files are copied unchecked into `pre-restore/chavanni-pre-restore-<time>-unverified/` and listed with a warning and no restore command. A failing migration retry reuses an unchanged checked pre-migration copy; a damaged copy is replaced.
 

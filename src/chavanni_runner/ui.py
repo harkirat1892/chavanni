@@ -237,7 +237,7 @@ code { font-family:var(--mono); font-size:12px; }
       const editing = state.editingId === inst.id;
       const isTool = inst.plugin_mode === "tool";
       const status = rt.status || "stopped";
-      const canStart = !isTool || status === "stopped" || status === "exited" || status === "failed";
+      const canStart = ["stopped", "exited", "failed", "crash_loop"].includes(status);
       const details = [
         "plugin " + inst.plugin_id + " v" + inst.plugin_version + " (" + inst.plugin_mode + ")",
         "extension id " + inst.extension_id,

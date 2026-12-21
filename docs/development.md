@@ -28,6 +28,18 @@ Coverage includes:
 
 If Playwright Chromium is missing, stop and run the install command above. No system packages are needed. The size check counts both first-page route chunks (`AuthScreen` and `OverviewPage`) and their static imports/preloads, not dynamically loaded pages or ECharts.
 
+## Runner checks
+
+The optional `chavanni-runner` package and its tests live in this repository (`src/chavanni_runner/`, `tests/test_runner_*.py`), so `./scripts/check.sh` runs them with the rest of the suite. Runner loopback HTTP tests are marked `runner_http` to opt into the local test server while other tests stay network-blocked.
+
+The real first-party extension marketplace is the separate [chavanni-extensions](https://github.com/shantanugoel/chavanni-extensions) repo. Run the cross-repo snapshot/supervision smoke when a checkout is available:
+
+```bash
+CHAVANNI_EXTENSIONS_DIR=/path/to/chavanni-extensions uv run pytest -q tests/test_runner_official_marketplace.py
+```
+
+The runner image and Compose example are `Dockerfile.runner` and `docker-compose.runner.yml`; the default web/scheduler `docker-compose.yml` does not include the runner. CI builds the runner image, checks its CLI/git, and runs the cross-repo marketplace smoke. The extensions repo retains its own unit/E2E tests for marketplace/plugin packaging and the `chavanni/1` contract.
+
 ## Test policy
 
 Tests assert behaviour, data, privacy and accessibility contracts. Do not pin prose, docs wording, comments, source strings or CSS class names unless that wording or format is the product (for example the tax disclaimer, privacy masks or export/status codes). Locate UI through roles, labels, URLs and stable `data-testid` hooks rather than copy.
@@ -44,7 +56,7 @@ Findings are printed masked. Sample PANs, public hosts and skipped files go in `
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same check script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --locked` and frontend dependencies with `pnpm install --frozen-lockfile`, caching the Playwright browser, and running pytest again beside it with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`).
+GitHub Actions (`.github/workflows/ci.yml`) runs the same check script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --locked` and frontend dependencies with `pnpm install --frozen-lockfile`, caching the Playwright browser, and running pytest again beside it with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`). It also builds/smoke-tests `Dockerfile.runner` and runs the cross-repo official marketplace smoke against `chavanni-extensions` main.
 
 `scripts/pytest.sh` runs the suite in parallel and then tests marked `speed` alone, because alongside other tests they measure how busy the machine is rather than the code.
 

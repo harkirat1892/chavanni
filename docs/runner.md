@@ -59,6 +59,7 @@ chavanni-runner marketplace list
 chavanni-runner marketplace add my-marketplaces https://example.com/my-marketplaces.git
 chavanni-runner marketplace update my-marketplaces
 chavanni-runner plugin list
+chavanni-runner plugin manifest mail-fetcher
 chavanni-runner plugin install mail-fetcher
 chavanni-runner plugin install demo-ext --marketplace my-marketplaces --trust
 chavanni-runner plugin upgrade mail-fetcher

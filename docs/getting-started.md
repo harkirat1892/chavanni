@@ -172,6 +172,23 @@ systemctl --user daemon-reload
 
 If you changed a timer's `OnCalendar`, set the same time in Settings. Docker images no longer include `supercronic` or `deploy/crontab`.
 
+## Optional extension runner
+
+Extensions and marketplaces are optional. The runner is a separate local process shipped in this repository; the normal Chavanni web/scheduler does not start it.
+
+```bash
+uv run chavanni-runner serve
+```
+
+Open the authorized loopback URL it prints (`http://127.0.0.1:4310/#token=...`). It fetches its built-in first-party marketplace (`https://github.com/shantanugoel/chavanni-extensions.git`) in the background; if it shows **pending** or an error, click **Refresh** under **Marketplaces**. Install a plugin, add its manifest/connection in Chavanni **Settings → Connections** (use **Copy manifest** in the runner's Add instance wizard, or `chavanni-runner plugin manifest <id>` from the CLI), then create and start an instance with that extension ID, token and any declared secret environment variables. Automatic checks are off by default (`auto_check_minutes = 0`). See [Runner](runner.md), [Marketplaces](marketplace.md) and [Extensions](extensions.md).
+
+With Docker, the runner has its own optional Compose file and host-networked image; the normal `docker compose up` web/scheduler stack is unchanged:
+
+```bash
+docker compose -f docker-compose.runner.yml up -d --build
+docker compose -f docker-compose.runner.yml logs -f runner
+```
+
 ## Upgrading
 
 Only `chavanni migrate` and the long-running services (`web`, `scheduler`, `mcp`, including `mcp --http`) may upgrade the schema. Other commands refuse an out-of-date existing database, tell you to run `chavanni migrate`, and leave the database folder untouched.

@@ -366,6 +366,9 @@ def test_tool_mode_and_crash_loop_and_cli(tmp_path: Path, capsys):
         assert "chavanni-extensions" in capsys.readouterr().out
         assert cli.main([*base_args, "plugin", "list"]) == 0
         assert "demo-ext" in capsys.readouterr().out
+        assert cli.main([*base_args, "plugin", "manifest", "demo-ext"]) == 0
+        manifest_out = capsys.readouterr().out
+        assert 'id = "demo-ext"' in manifest_out and "chavanni/1" in manifest_out
         assert cli.main([*base_args, "instance", "list"]) == 0
         out = capsys.readouterr().out
         assert "Tool Run" in out and "Crash Loop" in out

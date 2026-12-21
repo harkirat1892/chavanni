@@ -25,6 +25,8 @@ Data commands accept `--sample` to use the disposable sample data set. Without i
 | `chavanni restore <file> [--yes]` | Replace the database with a checked backup (or decrypt an encrypted full backup, prompting for its passphrase). The current state is saved first. |
 | `chavanni backup-encrypted <file> [--overwrite]` | Write one complete encrypted backup containing database, master key, config, installation id and raw statements. Alias: `backup-full`. |
 
+`chavanni-runner` is a separate optional local command (not part of `chavanni` CLI and never started by core) for installing marketplace plugins and supervising extension instances; see [Runner](runner.md) and [Marketplaces](marketplace.md).
+
 **Schema upgrades:** only `migrate` and the long-running services (`web`, `scheduler`, `mcp`) upgrade the schema on start. Every other command refuses an out-of-date existing database, exits non-zero, and points you to `chavanni migrate`. See [Getting Started](getting-started.md#upgrading).
 
 `pans`, `secret list` and `mcp-token list` read only an existing current-schema database and create nothing when it is missing or older. On a writable folder they may create SQLite `-shm`/`-wal` sidecars beside a current WAL database, as any service does; on a read-only folder they fall back to immutable reads only when no sidecars exist. `restore` is the explicit recovery path for older backups.
