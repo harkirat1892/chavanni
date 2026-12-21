@@ -4,6 +4,10 @@ Extensions run outside Chavanni and talk to it with a scoped token. **Core stays
 
 First-party extensions and the small Python SDK live in [chavanni-extensions](https://github.com/shantanugoel/chavanni-extensions): push CLI/folder watcher, IMAP mail fetcher, Zerodha and Groww converters, and the rule-based corporate-action proposer. They use the existing UI instead of separate extension screens: Connections renders each manifest's settings and action buttons (mail fetcher, corporate-action Check now), while deliveries and proposals appear in Inbox → To review, History and holding/page cards. Push and converters are CLI tools; no extra UI is needed.
 
+## Optional runner
+
+For a guided setup without hand-managing shell processes, [chavanni-runner](https://github.com/shantanugoel/chavanni-extensions/blob/main/docs/runner.md) is an optional local companion in the extensions repository. It provides a loopback-only local UI/API, plugin and marketplace installs, supervised extension processes, bounded redacted logs and multiple independent **instances** of one extension. Chavanni core still never spawns extensions and never holds their local secret environment; **Settings → Connections** remains authoritative for scopes, trust, PAN limits, non-secret settings, actions and approvals. Automatic checks stay extension-owned and off by default (`auto_check_minutes = 0`); custom marketplaces require explicit trust confirmation before third-party code can run. Every extension also works standalone with the same `chavanni/1` contract and no runner.
+
 ## Connections and tokens
 
 **Settings → Connections** is one list of everything holding a token: AI agents on `/mcp`, extensions and scripts. You choose the scopes it gets, its trust level, optional PAN limit, expiry, expected call interval, settings and actions. Tokens are shown once; revoke a token or the whole extension any time. Restoring a backup pauses all tokens until you resume them.
