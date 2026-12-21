@@ -528,6 +528,7 @@ class Supervisor:
                 if home.is_dir():
                     cwd = home
         env = self._base_env()
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         declared_env = data["env"]
         for key, value in declared_env.items():
             if key in ("CHAVANNI_URL", "CHAVANNI_TOKEN", "CHAVANNI_EXTENSION_ID"):

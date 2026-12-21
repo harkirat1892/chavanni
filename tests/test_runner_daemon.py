@@ -1066,6 +1066,9 @@ def test_runner_ui_reuses_chavanni_design_tokens():
         "activation_status",
         "activation_error",
         "Snapshots & rollback",
+        "data-history-id",
+        "historyOpen",
+        "toggle",
     ):
         assert marker in UI_HTML
 
@@ -1218,6 +1221,7 @@ def test_api_preview_confirmation_binds_digest_and_marketplace_identity(tmp_path
             assert client.get("/api/plugins").json()["installed"][0]["version"] == "0.1.0"
             fresh = client.get("/api/plugins/demo-ext/preview?marketplace=bind").json()
             fresh_target = fresh["target"]
+            current = fresh.get("current") or {}
             ok = client.post(
                 "/api/plugins/demo-ext/upgrade",
                 json={
@@ -1228,6 +1232,10 @@ def test_api_preview_confirmation_binds_digest_and_marketplace_identity(tmp_path
                     "expected_source": fresh_target["marketplace_source"],
                     "expected_official": fresh_target["official"],
                     "expected_trusted": fresh_target["trusted"],
+                    "expected_current_digest": current.get("digest") or "",
+                    "expected_current_version": current.get("version") or "",
+                    "expected_current_marketplace": current.get("marketplace") or "",
+                    "expected_current_source": current.get("marketplace_source") or "",
                 },
             )
             assert ok.status_code == 200

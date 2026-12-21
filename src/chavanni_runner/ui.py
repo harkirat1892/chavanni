@@ -274,6 +274,7 @@ summary { cursor: pointer; font-weight: 600; }
     logId: null,
     logText: "",
     updatePreview: null,
+    historyOpen: {},
     wizard: null,
     notice: "",
     error: "",
@@ -810,7 +811,7 @@ summary { cursor: pointer; font-weight: 600; }
         '<div class="muted">' + esc(entry.activated_at || entry.installed_at || '') + (entry.activation_error ? ' · ' + esc(entry.activation_error) : '') + '</div></div>' +
         '<button type="button" data-action="rollback-plugin" data-id="' + esc(p.id) + '" data-to="' + esc(entry.digest || '') + '" data-version="' + esc(entry.version || '') + '">Roll back</button></li>';
     }).join("");
-    return '<details><summary>Snapshots & rollback (' + history.length + ' previous)</summary><ul class="history-list">' + rows + '</ul></details>';
+    return '<details data-history-id="' + esc(p.id) + '"' + (state.historyOpen[p.id] ? ' open' : '') + '><summary>Snapshots & rollback (' + history.length + ' previous)</summary><ul class="history-list">' + rows + '</ul></details>';
   }
   function renderPluginCard(p, installedGroup) {
     const marks = [];
@@ -1195,17 +1196,22 @@ summary { cursor: pointer; font-weight: 600; }
       const target = preview.target || {};
       if (trust && !window.confirm("This update comes from an untrusted marketplace and will execute code on this machine. Continue?")) return;
       await run(async () => {
+        const current = preview.current || {};
         const body = {
           trust: trust, upgrade: true,
           expected_digest: target.digest, expected_marketplace: target.marketplace,
           expected_source: target.marketplace_source || "",
           expected_official: Boolean(target.official), expected_trusted: Boolean(target.trusted),
+          expected_current_digest: current.digest || "",
+          expected_current_version: current.version || "",
+          expected_current_marketplace: current.marketplace || "",
+          expected_current_source: current.marketplace_source || "",
         };
         const res = await api("/api/plugins/" + encodeURIComponent(id) + "/upgrade", { method: "POST", body: body });
         state.updatePreview = null;
         await refreshCore();
         if (res.restart_errors && res.restart_errors.length) {
-          state.error = "Plugin updated, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ") + ". Check logs or use Snapshots & rollback.";
+          state.error = "Plugin updated, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ") + " Check logs or use Snapshots & rollback.";
         } else if (res.changed === false) {
           setNotice("Plugin is already at this snapshot; no changes made.");
         } else setNotice("Plugin upgraded to v" + (res.plugin && res.plugin.version ? res.plugin.version : "") + ".");
@@ -1222,7 +1228,7 @@ summary { cursor: pointer; font-weight: 600; }
         state.updatePreview = null;
         await refreshCore();
         if (res.restart_errors && res.restart_errors.length) {
-          state.error = "Plugin rolled back, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ") + ". Check logs or use Snapshots & rollback again.";
+          state.error = "Plugin rolled back, but some running extensions failed to restart: " + res.restart_errors.map((e) => e.id + ": " + e.error).join("; ") + " Check logs or use Snapshots & rollback again.";
         } else setNotice("Plugin rolled back to v" + (res.plugin && res.plugin.version ? res.plugin.version : version) + ".");
         render();
         renderError();
@@ -1347,6 +1353,12 @@ summary { cursor: pointer; font-weight: 600; }
       void handleAction(actionBtn.dataset.action, actionBtn);
     }
   });
+  document.addEventListener("toggle", (ev) => {
+    const t = ev.target;
+    if (t && t.matches && t.matches("details[data-history-id]")) {
+      state.historyOpen[t.dataset.historyId] = Boolean(t.open);
+    }
+  }, true);
   document.addEventListener("input", (ev) => {
     const t = ev.target;
     if (t.dataset.wizardField && state.wizard) {

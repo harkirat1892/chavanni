@@ -275,7 +275,17 @@ def test_corrupt_missing_or_tampered_snapshot_blocks_rollback(tmp_path: Path):
     bundle = store.load()["plugins"]["demo-ext"]
     old = bundle["history"][0]
     old_path = store.home / old["path"]
-    # Tampered retained content must not be activated with old trust metadata.
+    # Added ignored-name symlinks/content and tampered retained code must not be activated.
+    link = old_path / "node_modules"
+    link.symlink_to("/etc")
+    with pytest.raises(RunnerError, match="symbolic link"):
+        mkt.rollback_plugin(store, "demo-ext")
+    link.unlink()
+    extra_pyc = old_path / "evil.pyc"
+    extra_pyc.write_bytes(b"fake")
+    with pytest.raises(RunnerError, match="unexpected cache/content"):
+        mkt.rollback_plugin(store, "demo-ext")
+    extra_pyc.unlink()
     old_script = old_path / "plugin.py"
     old_script.write_text("print('tampered')\n")
     with pytest.raises(RunnerError, match="integrity"):
@@ -284,7 +294,7 @@ def test_corrupt_missing_or_tampered_snapshot_blocks_rollback(tmp_path: Path):
     # A symlink inside a retained snapshot is also rejected by digest verification.
     old_script.unlink()
     old_script.symlink_to("/etc/hosts")
-    with pytest.raises(RunnerError, match="Symbolic link|Symbolic"):
+    with pytest.raises(RunnerError, match="symbolic link"):
         mkt.rollback_plugin(store, "demo-ext")
     import shutil
 
@@ -459,3 +469,90 @@ def test_preview_confirmation_binding_and_finalize_expected_identity(tmp_path: P
         expected_trusted=fresh_target["trusted"],
     )
     assert upgraded["version"] == "0.3.0"
+
+
+def test_preview_noop_does_not_report_restarts(tmp_path: Path):
+    from chavanni_runner import instances
+
+    store = _store(tmp_path)
+    source = tmp_path / "market"
+    manifest = '[scopes]\nsubmit = ["files"]\n'
+    _write_plugin(source, version="0.1.0", manifest_extra=manifest)
+    mkt.add_marketplace(store, "demo", str(source))
+    mkt.install_plugin(store, "demo-ext", trust_external=True)
+    instance = instances.add_instance(
+        store,
+        name="Running service",
+        plugin_id="demo-ext",
+        chavanni_url="http://127.0.0.1:8765",
+        extension_id="demo-ext",
+        token="chv_test_token",
+    )
+    instances.set_desired_state(store, instance["id"], "running")
+    preview = mkt.plugin_update_preview(store, "demo-ext")
+    assert preview["up_to_date"] is True
+    assert preview["restart_required"] is False
+    assert preview["affected_instances"] == []
+
+
+def test_rollback_blocks_mode_change_while_instances_exist(tmp_path: Path):
+    from chavanni_runner import instances
+
+    store = _store(tmp_path)
+    source = tmp_path / "market"
+    manifest = '[scopes]\nsubmit = ["files"]\n'
+    _write_plugin(source, version="0.1.0", manifest_extra=manifest, mode="service")
+    mkt.add_marketplace(store, "demo", str(source))
+    mkt.install_plugin(store, "demo-ext", trust_external=True)
+    _write_plugin(source, version="0.2.0", manifest_extra=manifest, mode="tool")
+    mkt.update_marketplace(store, "demo")
+    mkt.install_plugin(store, "demo-ext", trust_external=True, upgrade=True)
+    instance = instances.add_instance(
+        store,
+        name="Tool instance",
+        plugin_id="demo-ext",
+        chavanni_url="http://127.0.0.1:8765",
+        extension_id="demo-ext",
+        token="chv_test_token",
+    )
+    with pytest.raises(RunnerError, match="Cannot change plugin"):
+        mkt.rollback_plugin(store, "demo-ext")
+    assert store.load()["plugins"]["demo-ext"]["active"]["version"] == "0.2.0"
+    instances.remove_instance(store, instance["id"])
+    rolled = mkt.rollback_plugin(store, "demo-ext")
+    assert rolled["version"] == "0.1.0" and rolled["mode"] == "service"
+
+
+def test_preview_confirmation_rejects_stale_current_snapshot(tmp_path: Path):
+    store = _store(tmp_path)
+    source = tmp_path / "market"
+    manifest = '[scopes]\nsubmit = ["files"]\n'
+    _write_plugin(source, version="0.1.0", manifest_extra=manifest)
+    mkt.add_marketplace(store, "demo", str(source))
+    first = mkt.install_plugin(store, "demo-ext", trust_external=True)
+    _write_plugin(source, version="0.2.0", manifest_extra=manifest)
+    mkt.update_marketplace(store, "demo")
+    preview = mkt.plugin_update_preview(store, "demo-ext")
+    target = preview["target"]
+    expected_current = {
+        "expected_current_digest": first["digest"],
+        "expected_current_version": first["version"],
+        "expected_current_marketplace": first["marketplace"],
+        "expected_current_source": first["marketplace_source"],
+    }
+    # Another operation activates the target while the old preview (with old current) is open.
+    mkt.install_plugin(store, "demo-ext", trust_external=True, upgrade=True)
+    with pytest.raises(RunnerError, match="installed plugin changed since the preview"):
+        mkt.install_plugin(
+            store,
+            "demo-ext",
+            trust_external=True,
+            upgrade=True,
+            expected_digest=target["digest"],
+            expected_marketplace=target["marketplace"],
+            expected_source=target["marketplace_source"],
+            expected_official=target["official"],
+            expected_trusted=target["trusted"],
+            **expected_current,
+        )
+    assert store.load()["plugins"]["demo-ext"]["active"]["version"] == "0.2.0"

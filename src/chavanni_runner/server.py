@@ -611,6 +611,10 @@ class _Handler(BaseHTTPRequestHandler):
                     expected_source=opt_str("expected_source", 2000),
                     expected_official=opt_bool("expected_official"),
                     expected_trusted=opt_bool("expected_trusted"),
+                    expected_current_digest=opt_str("expected_current_digest"),
+                    expected_current_version=opt_str("expected_current_version"),
+                    expected_current_marketplace=opt_str("expected_current_marketplace"),
+                    expected_current_source=opt_str("expected_current_source", 2000),
                 )
                 restarted: list[str] = []
                 restart_errors: list[dict[str, str]] = []

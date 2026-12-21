@@ -339,6 +339,46 @@ def _plugin_digest(folder: Path) -> str:
     return h.hexdigest()
 
 
+def _verify_snapshot_contents(root: Path, expected_digest: str, *, label: str) -> None:
+    """Strictly inspect every entry (including normally skipped cache names) and verify digest."""
+    if root.is_symlink() or not root.is_dir():
+        raise RunnerError(f"{label} is missing or unsafe.")
+
+    def walk(directory: Path, rel: str) -> None:
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError as exc:
+            raise RunnerError(f"Could not inspect {label}: {exc}") from exc
+        for name in names:
+            if name in (".", ".."):
+                continue
+            child_rel = f"{rel}/{name}" if rel else name
+            path = directory / name
+            try:
+                info = os.lstat(path)
+            except OSError as exc:
+                raise RunnerError(f"Could not inspect {label} entry {child_rel}: {exc}") from exc
+            if stat.S_ISLNK(info.st_mode):
+                raise RunnerError(f"{label} contains a symbolic link: {child_rel}")
+            if name in _SKIP_COPY_NAMES or name.endswith((".pyc", ".egg-info")):
+                raise RunnerError(
+                    f"{label} contains unexpected cache/content entry: {child_rel}"
+                )
+            if stat.S_ISDIR(info.st_mode):
+                walk(path, child_rel)
+            elif not stat.S_ISREG(info.st_mode):
+                raise RunnerError(f"{label} contains a special file: {child_rel}")
+
+    walk(root, "")
+    try:
+        actual = _plugin_digest(root)
+    except RunnerError as exc:
+        raise RunnerError(f"{label} failed its integrity check: {exc}") from exc
+    if actual != expected_digest:
+        raise RunnerError(f"{label} failed its integrity check.")
+
+
+
 def _validate_plugin_folder(root: Path, entry: dict[str, Any]) -> dict[str, Any]:
     pid = str(entry.get("id") or "")
     name = entry.get("name")
@@ -1674,6 +1714,8 @@ def plugin_update_preview(
             )
         )
         installed_matches = _installed_matches_target(existing, latest)
+        if installed_matches:
+            affected = []
         return {
             "plugin_id": plugin_id,
             "current": (
@@ -1780,6 +1822,36 @@ def _validate_expected_target(
         )
 
 
+def _validate_expected_current(
+    existing: dict[str, Any] | None,
+    *,
+    expected_digest: str | None,
+    expected_version: str | None,
+    expected_marketplace: str | None,
+    expected_source: str | None,
+) -> None:
+    if all(
+        value is None
+        for value in (expected_digest, expected_version, expected_marketplace, expected_source)
+    ):
+        return
+    actual = existing or {}
+    checks = (
+        expected_digest is not None
+        and str(actual.get("digest") or "") != expected_digest,
+        expected_version is not None
+        and str(actual.get("version") or "") != expected_version,
+        expected_marketplace is not None
+        and str(actual.get("marketplace") or "") != expected_marketplace,
+        expected_source is not None
+        and str(actual.get("marketplace_source") or "") != expected_source,
+    )
+    if any(checks):
+        raise RunnerError(
+            "The installed plugin changed since the preview. Review the update preview again."
+        )
+
+
 def install_plugin_with_result(
     store: RunnerStore,
     plugin_id: str,
@@ -1792,6 +1864,10 @@ def install_plugin_with_result(
     expected_source: str | None = None,
     expected_official: bool | None = None,
     expected_trusted: bool | None = None,
+    expected_current_digest: str | None = None,
+    expected_current_version: str | None = None,
+    expected_current_marketplace: str | None = None,
+    expected_current_source: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     with store._file_lock():
         state = store._load_locked()
@@ -1814,6 +1890,13 @@ def install_plugin_with_result(
             bundle["active"]
             if isinstance(bundle, dict) and isinstance(bundle.get("active"), dict)
             else None
+        )
+        _validate_expected_current(
+            existing,
+            expected_digest=expected_current_digest,
+            expected_version=expected_current_version,
+            expected_marketplace=expected_current_marketplace,
+            expected_source=expected_current_source,
         )
         instances = [
             i
@@ -1861,11 +1944,9 @@ def install_plugin_with_result(
             if final_existed:
                 if final.is_symlink() or not final.is_dir():
                     raise RunnerError("Refusing to replace an unsafe plugin snapshot path.")
-                if _plugin_digest(final) != copied["digest"]:
-                    raise RunnerError(
-                        "Installed plugin snapshot conflicts with its recorded digest; "
-                        "remove the plugin directory manually and reinstall."
-                    )
+                _verify_snapshot_contents(
+                    final, copied["digest"], label="Installed plugin snapshot"
+                )
                 shutil.rmtree(staging, ignore_errors=True)
             else:
                 os.replace(staging, final)
@@ -1943,6 +2024,10 @@ def install_plugin(
     expected_source: str | None = None,
     expected_official: bool | None = None,
     expected_trusted: bool | None = None,
+    expected_current_digest: str | None = None,
+    expected_current_version: str | None = None,
+    expected_current_marketplace: str | None = None,
+    expected_current_source: str | None = None,
 ) -> dict[str, Any]:
     record, _ = install_plugin_with_result(
         store,
@@ -1955,6 +2040,10 @@ def install_plugin(
         expected_source=expected_source,
         expected_official=expected_official,
         expected_trusted=expected_trusted,
+        expected_current_digest=expected_current_digest,
+        expected_current_version=expected_current_version,
+        expected_current_marketplace=expected_current_marketplace,
+        expected_current_source=expected_current_source,
     )
     return record
 
@@ -2066,11 +2155,22 @@ def rollback_plugin(
             target.get("path")
         ) == str(active.get("path")):
             raise RunnerError("That snapshot is already active.")
-        target_path = _plugin_record_path(store, target)
-        if _plugin_digest(target_path) != str(target.get("digest") or ""):
+        instances = [
+            i
+            for i in state.get("instances", [])
+            if isinstance(i, dict) and i.get("plugin_id") == plugin_id
+        ]
+        if str(target.get("mode")) != str(active.get("mode")) and instances:
             raise RunnerError(
-                "Retained plugin snapshot failed its integrity check; refusing rollback."
+                f"Cannot change plugin '{plugin_id}' mode from {active.get('mode')} "
+                f"to {target.get('mode')} while extensions use it. Remove those extensions first."
             )
+        target_path = _plugin_record_path(store, target)
+        _verify_snapshot_contents(
+            target_path,
+            str(target.get("digest") or ""),
+            label="Retained plugin snapshot",
+        )
         target_rel = str(target.get("path") or "")
         remaining = []
         seen_paths = {target_rel}
