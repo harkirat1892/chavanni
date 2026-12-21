@@ -1,64 +1,74 @@
 # Development & Verification
 
-Run the full check suite — ruff lint, privacy scan of tracked files, pytest suite, OpenAPI TypeScript schema drift check, TypeScript typecheck, Vitest component tests, Vite production build, first-page JavaScript size check and Playwright browser tests:
+## Full check
 
 ```bash
 ./scripts/check.sh
 ```
 
+This runs:
+
+1. `ruff` lint on `src` and `tests`
+2. privacy scan of tracked files
+3. full pytest suite (parallel non-speed tests, then `speed` tests alone)
+4. OpenAPI export + TypeScript schema drift check
+5. frontend typecheck, Vitest component tests, production build
+6. first-page JavaScript size check (250 KB gzip limit)
+7. Playwright browser tests
+
+Run targeted tests with `uv run pytest ...`. Browser tests start their own servers on free ports with
+temporary data/config folders.
+
 ## Frontend checks
 
 ```bash
-pnpm --dir frontend test               # Vitest component and helper tests
-pnpm --dir frontend test:e2e           # build, then Playwright browser tests
-pnpm --dir frontend test:e2e:install   # install Chromium into the Playwright cache if missing
-pnpm --dir frontend build && node scripts/check_frontend_size.mjs  # first-page size check (limit 250 KB)
+pnpm --dir frontend typecheck
+pnpm --dir frontend test
+pnpm --dir frontend build
+node scripts/check_frontend_size.mjs
+pnpm --dir frontend exec playwright test
+pnpm --dir frontend test:e2e:install   # install Chromium if missing
 ```
 
-The browser tests start their own servers on free ports (chosen just before each starts, retried if taken, and confirmed with a CLI session so another process on that port is not mistaken for it). They use temporary databases under temporary `CHAVANNI_DATA_DIR`, `CHAVANNI_CONFIG_DIR`, `HOME` and XDG folders created and checked by the test setup.
+Coverage includes empty/one-PAN/two-PAN/journey data sets, sample mode isolation, 360/390/768/1280 px phone
+layouts, axe accessibility checks in light/dark themes, keyboard-only imports, panel focus, command palette,
+and privacy masking. Tests block external network calls and never touch real data folders.
 
-Coverage includes:
+## Test policy
 
-- Shared servers for an empty database, one PAN, two PANs and the journey dataset; every page is checked in each data set.
-- Sample mode opened in two tabs, checked for no outside requests, and left in one click.
-- Phone layout at 360, 390, 768 and 1280 px for sideways scrolling or protruding elements (wide tables scroll inside their own box).
-- Axe (`@axe-core/playwright`, MPL-2.0, development dependency only) on every page and tab in light and dark themes, plus open panels, dialogs, menus, popups and forms, failing on serious or critical findings.
-- A keyboard-only statement import (choose file, answer PAN and conflicts, commit), phone holding cards, dialog and panel focus, command palette and pop-up notes.
-- Child Python processes get a test-only `sitecustomize` hook that blocks and records outside network calls; a local proxy watcher checks the server made none. Tests never touch your real data folder or call AMFI, NSE or Yahoo.
+- Assert behavior, figures, privacy and accessibility contracts.
+- Locate UI by role, label, URL or stable `data-testid`, not copy or CSS classes.
+- Pin dates/clock through `chavanni.core.clock` / test fixtures; business dates are IST dates, timestamps UTC.
+- Tests are hermetic: no real network, no real home folders, temporary SQLite databases. `runner_http` marks
+  the loopback-only runner tests that deliberately start a local HTTP server.
 
-If Playwright Chromium is missing, stop and run the install command above. No system packages are needed. The size check counts both first-page route chunks (`AuthScreen` and `OverviewPage`) and their static imports/preloads, not dynamically loaded pages or ECharts.
+## Privacy scan
 
-## Runner checks
+`scripts/check_private_data.py` fails tracked files containing PAN-shaped text (except allow-listed made-up
+PANs in `scripts/privacy-allowlist.txt`), home-directory paths or private hostnames/IPs. A single line may opt
+out with `privacy-scan: allow`; personal patterns can be added in the untracked `.git/info/private-patterns`.
+Binary files (NUL in first 8 KB) are skipped, so never commit raw statements.
 
-The optional `chavanni-runner` package and its tests live in this repository (`src/chavanni_runner/`, `tests/test_runner_*.py`), so `./scripts/check.sh` runs them with the rest of the suite. Runner loopback HTTP tests are marked `runner_http` to opt into the local test server while other tests stay network-blocked.
+## Runner and extensions
 
-The real first-party extension marketplace is the separate [chavanni-extensions](https://github.com/shantanugoel/chavanni-extensions) repo. Run the cross-repo snapshot/supervision smoke when a checkout is available:
+- Runner code/tests live in `src/chavanni_runner/` and `tests/test_runner_*.py`; `scripts/check.sh` includes them.
+- Runner loopback tests are marked `runner_http`.
+- Official marketplace plugin authoring lives in the separate
+  [chavanni-extensions](https://github.com/shantanugoel/chavanni-extensions) repo.
+- Cross-repo smoke against a local extension checkout:
 
 ```bash
 CHAVANNI_EXTENSIONS_DIR=/path/to/chavanni-extensions uv run pytest -q tests/test_runner_official_marketplace.py
 ```
 
-The runner image and Compose example are `Dockerfile.runner` and `docker-compose.runner.yml`; the default web/scheduler `docker-compose.yml` does not include the runner. CI builds the runner image, checks its CLI/git, and runs the cross-repo marketplace smoke. The extensions repo retains its own unit/E2E tests for marketplace/plugin packaging and the `chavanni/1` contract.
-
-## Test policy
-
-Tests assert behaviour, data, privacy and accessibility contracts. Do not pin prose, docs wording, comments, source strings or CSS class names unless that wording or format is the product (for example the tax disclaimer, privacy masks or export/status codes). Locate UI through roles, labels, URLs and stable `data-testid` hooks rather than copy.
-
-## Privacy scan
-
-`scripts/check_private_data.py` fails if any file tracked by git contains:
-
-- PAN-shaped text in any case, including glued to other letters or digits (such as a PAN + date-of-birth CAS password), other than allow-listed made-up sample PANs
-- a home-folder path (`/home/<user>/`, `/Users/<user>/`)
-- a private hostname or address (`.lan`, `.local`, `.internal`, `.home.arpa`, `.ts.net`, RFC 1918 and Tailscale IPs)
-
-Findings are printed masked. Sample PANs, public hosts and skipped files go in `scripts/privacy-allowlist.txt`; a single line can carry `privacy-scan: allow`. A personal domain the scan cannot recognise can be listed as a regular expression in the untracked file `.git/info/private-patterns` (in a Git worktree, the main checkout's). Binary files (a NUL byte in the first 8 KB: PDF, XLSX, images, UTF-16 text) are not scanned, so do not rely on this to protect committed statements.
+- Runner container: `Dockerfile.runner` and `docker-compose.runner.yml`; the default `docker-compose.yml`
+  web/scheduler stack excludes the runner.
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same check script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --locked` and frontend dependencies with `pnpm install --frozen-lockfile`, caching the Playwright browser, and running pytest again beside it with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`). It also builds/smoke-tests `Dockerfile.runner` and runs the cross-repo official marketplace smoke against `chavanni-extensions` main.
-
-`scripts/pytest.sh` runs the suite in parallel and then tests marked `speed` alone, because alongside other tests they measure how busy the machine is rather than the code.
+GitHub Actions (`.github/workflows/ci.yml`) runs `scripts/check.sh`, a second pytest pass under
+`TZ=Asia/Kolkata`, `Dockerfile.runner` image smoke, and the cross-repo official marketplace smoke against
+`chavanni-extensions` main. Fresh-install jobs verify direct and Docker installs.
 
 ## Releases
 
@@ -69,11 +79,5 @@ git tag -a v0.3.2 -m "Chavanni 0.3.2"
 git push origin v0.3.2
 ```
 
-Pushing a `vMAJOR.MINOR.PATCH` tag runs `.github/workflows/release.yml`, which:
-
-1. Refuses the release unless the tag matches all three version declarations and `CHANGELOG.md` has a bulleted section for that version.
-2. Builds and pushes a multi-arch (`linux/amd64`, `linux/arm64`) image to `ghcr.io/shantanugoel/chavanni`, tagged with the version, `MAJOR.MINOR` and `latest` (prerelease tags skip `latest`).
-3. Ensures the GHCR package is publicly pullable: verifies an anonymous image pull and updates package visibility if it is still private.
-4. Creates the GitHub Release with that version's `CHANGELOG.md` highlights and the image pull command.
-
-A failed verification or image job stops the release before the GitHub Release is created.
+The release workflow verifies version consistency, builds/pushes multi-arch images to
+`ghcr.io/shantanugoel/chavanni`, ensures package visibility, and creates the GitHub Release.

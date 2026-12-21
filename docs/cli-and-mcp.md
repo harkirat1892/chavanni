@@ -1,73 +1,81 @@
 # CLI & MCP
 
-## CLI commands
+## CLI
 
-Run commands from the repository with `uv run chavanni ...` (outside Docker), or inside Docker with `docker compose exec web chavanni ...` / `docker compose run --rm web chavanni ...`.
+Run from a checkout with `uv run chavanni ...`; inside Docker use `docker compose exec web chavanni ...` or
+`docker compose run --rm web chavanni ...`.
 
-Data commands accept `--sample` to use the disposable sample data set. Without it they use your real data and print `Data source: real data (...)` at the start. Read-only `--sample pans`, `--sample secret list` and `--sample mcp` do not create sample data; if none exists they print `No sample data yet. Open the app and choose Explore with sample data first` and create nothing. `auth` and `mcp-token` always belong to the real installation and refuse `--sample`. MCP prints its data source to stderr and includes it in the server description/HTTP header.
+Data commands accept `--sample`; otherwise they use real data and print `Data source: real data (...)`.
+`--sample` read-only commands do not create sample data. `auth` and `mcp-token` always use real data and
+refuse `--sample`.
 
 | Command | Purpose |
 | --- | --- |
-| `chavanni migrate [--yes]` | Apply SQLite migrations and enable WAL mode. Existing older databases print the from/to versions and `backups/pre-migration` folder and ask for confirmation; non-interactive runs need `--yes`. Fresh empty data folders need no prompt. |
-| `chavanni web [--host 127.0.0.1] [--port 8765] [--forwarded-allow-ips ...]` | Serve the SPA, `/api/*` and Streamable HTTP `/mcp`; prints the local URL. Passkeys require `localhost` or a domain name. |
-| `chavanni scheduler [--poll-seconds 20]` | Run the database-backed IST scheduler for sync and backup jobs. This is the only scheduler. |
-| `chavanni mcp [--sample] [--http] [--host 127.0.0.1] [--port 8766]` | Start the MCP server over stdio (default) or standalone Streamable HTTP with `--http` (plain HTTP, loopback by default). |
-| `chavanni mcp-token create [--label "..."] [--expires-in-days N \| --no-expiry] [--pan-id <id> ...]` | Create an MCP Bearer token. Default expiry 90 days, range 1–3650; `--pan-id` limits it to selected PANs. |
-| `chavanni mcp-token list` | List tokens (read-only; does not create or upgrade the database). |
-| `chavanni mcp-token revoke <token_id>` | Revoke a token. |
-| `chavanni pans` | List each PAN's label, opaque `pan_id` and masked PAN (never the full PAN). Use `pan_id` with `mcp-token create --pan-id`. Read-only. |
-| `chavanni import <file> [--source ...] [--password ...] [--pan ...] [--include-conflicts] [--unmatched-depository add\|skip] [--force-reparse] [--commit]` | Preview (default) or commit a CAS PDF, Zerodha, CDSL Easi file, CSV or Chavanni CSV. `--unmatched-depository` answers all depository questions; `--force-reparse` is required to replace already imported conflict rows. `--commit` prints the committed line and runs a foreground price refresh. |
-| `chavanni run <job>` | Run one job: `sync-nav`, `sync-nps-nav`, `sync-bhavcopy`, `sync-historical-nav`, `sync-historical-equity`, `sync-equity-metadata`, `sync-mf-portfolios`, `sync-benchmark`, `sync-all`, or `backup`. |
-| `chavanni secret set <name>` / `chavanni secret list` | Store a secret from an interactive prompt (AES-256-GCM encrypted) or list secret names. `list` is read-only. |
-| `chavanni auth bootstrap` / `chavanni auth create-session` | Issue a 15-minute single-use passkey bootstrap token or create a local full session ID. |
-| `chavanni export-openapi --output <path>` | Write the FastAPI OpenAPI JSON schema without opening the database. |
-| `chavanni seed-demo` | Seed a realistic two-PAN family demo portfolio into the **real** ledger unless `--sample` is passed. |
-| `chavanni restore <file> [--yes]` | Replace the database with a checked backup (or decrypt an encrypted full backup, prompting for its passphrase). The current state is saved first. |
-| `chavanni backup-encrypted <file> [--overwrite]` | Write one complete encrypted backup containing database, master key, config, installation id and raw statements. Alias: `backup-full`. |
+| `chavanni migrate [--yes]` | Apply SQL migrations and enable WAL; existing DBs print versions/backup path and prompt unless `--yes` |
+| `chavanni web [--host 127.0.0.1] [--port 8765]` | Serve SPA, API and `/mcp` |
+| `chavanni scheduler [--poll-seconds 20]` | Run the DB-backed IST scheduler |
+| `chavanni mcp [--sample] [--http] [--host 127.0.0.1] [--port 8766]` | MCP over stdio or standalone HTTP |
+| `chavanni mcp-token create [--label ...] [--expires-in-days N \| --no-expiry] [--pan-id id ...]` | Create MCP token (default 90 days, max 3650) |
+| `chavanni mcp-token list` / `revoke <id>` | List (read-only) or revoke tokens |
+| `chavanni pans` | List labels, masked PANs and opaque `pan_id`s |
+| `chavanni import <file> ...` | Preview or `--commit` statements; options for password, PAN, conflicts, depository answers, reparsing |
+| `chavanni run <job>` | Run one job: `sync-*`, `sync-all`, `backup` |
+| `chavanni secret set <name>` / `secret list` | Store encrypted secret or list names |
+| `chavanni auth bootstrap` / `auth create-session` | One-time registration token or local full session |
+| `chavanni backup-encrypted <file> [--overwrite]` | Write complete encrypted backup (`backup-full` alias) |
+| `chavanni restore <file> [--yes]` | Restore DB/backup; saves current state first |
+| `chavanni export-openapi --output <file>` | Export OpenAPI JSON |
+| `chavanni seed-demo` | Seed demo portfolio (real data unless `--sample`) |
 
-`chavanni-runner` is a separate optional local command (not part of `chavanni` CLI and never started by core) for installing marketplace plugins and supervising extension instances; see [Runner](runner.md) and [Marketplaces](marketplace.md).
+`chavanni-runner` is a separate optional command (UI/API, instances, plugin installs); see [Runner](runner.md).
 
-**Schema upgrades:** only `migrate` and the long-running services (`web`, `scheduler`, `mcp`) upgrade the schema on start. Every other command refuses an out-of-date existing database, exits non-zero, and points you to `chavanni migrate`. See [Getting Started](getting-started.md#upgrading).
+**Schema upgrades:** only `migrate` and long-running services (`web`, `scheduler`, `mcp`) upgrade the schema
+on start. Other commands refuse an out-of-date database and point to `chavanni migrate`.
 
-`pans`, `secret list` and `mcp-token list` read only an existing current-schema database and create nothing when it is missing or older. On a writable folder they may create SQLite `-shm`/`-wal` sidecars beside a current WAL database, as any service does; on a read-only folder they fall back to immutable reads only when no sidecars exist. `restore` is the explicit recovery path for older backups.
+`pans`, `secret list`, `mcp-token list` are read-only and create nothing when the DB is missing/older.
+`restore` is the recovery path for older backups.
 
 ## MCP server
 
-Chavanni exposes 13 read tools plus 3 write tools (`submit_statement`, `propose_change`, `publish_report`). Write tools need the matching `submit:statements`, `propose:*` or `publish:reports` token scope; legacy MCP tokens are read-only.
+13 read tools plus 3 write tools (`submit_statement`, `propose_change`, `publish_report`). Write tools require
+matching `submit:statements`, `propose:*` or `publish:reports` scopes; legacy MCP tokens are read-only.
 
 | Tool | Returns |
 | --- | --- |
-| `list_pans` | Labels, masked PANs and opaque `pan_id`s visible to the token |
-| `get_overview` | Net worth, invested, gains, TWR and XIRR; TWR covers the whole history up to `as_of` and reports `twr_period_start`, `twr_period_end` and `twr_period_note` |
-| `get_data_health` | Feed and data quality issues |
-| `get_holdings` | Current holdings with quality flags |
-| `get_unmatched_sales` | Sales needing cost, date, price or earlier purchase |
-| `get_lots` | Open FIFO lots with cost and purchase date quality |
-| `list_events` | Ledger events in the requested scope |
-| `get_reconcile_status` | Statement reconciliation comparisons |
-| `get_job_status` | Recent feed/job run status (no PAN data; available to any valid token) |
-| `get_realized_gains` | Realized gains for a PAN and financial year |
-| `get_tax_harvesting` | Harvesting candidates and headroom |
-| `get_look_through` | Look-through company exposure and coverage |
-| `get_income_summary` | Dividends and interest for a PAN and financial year |
+| `list_pans` | Labels, masked PANs, opaque `pan_id`s visible to token |
+| `get_overview` | Net worth, invested, gains, TWR/XIRR, TWR period note |
+| `get_data_health` | Feed/data quality issues |
+| `get_holdings` | Current holdings with quality |
+| `get_unmatched_sales` | Sales needing cost/date/price/earlier purchase |
+| `get_lots` | Open FIFO lots |
+| `list_events` | Ledger events in scope |
+| `get_reconcile_status` | Statement comparisons |
+| `get_job_status` | Job status (no PAN data) |
+| `get_realized_gains` | Gains for PAN and FY |
+| `get_tax_harvesting` | Harvesting options/headroom |
+| `get_look_through` | Company exposure and coverage |
+| `get_income_summary` | Dividends and interest |
 
-Every tool that takes a person accepts a label, full or masked PAN, or the opaque `pan_id` from `chavanni pans`. An unknown person is an error naming only the people the token may see, with label and masked PAN. Invalid financial years, dates, `instrument_id`s and overlap percentages are also errors.
+Person arguments accept label, full/masked PAN or opaque `pan_id`; unknown persons return errors listing only
+visible people.
 
-### MCP over stdio vs HTTP
+### Stdio vs HTTP
 
-- **stdio (`chavanni mcp`):** runs as your user and reads the database directly. It has no token or PAN restriction and can read every PAN. Anything that can launch the command, such as your AI client, sees the whole household.
-- **HTTP (`/mcp` on `chavanni web`, or `chavanni mcp --http`):** requires `Authorization: Bearer chv_...`. Tokens can expire and be limited to selected PANs; limited tokens cannot read or ask for other PANs, and their results report scope `"Selected PANs"` instead of `"Family"`. Expired and revoked tokens return `401`.
-- `chavanni mcp --http` binds to `127.0.0.1` by default and speaks plain HTTP. Binding it to another address sends Bearer tokens and portfolio data unencrypted and prints a warning. Use a TLS reverse proxy in front or serve `/mcp` through `chavanni web` behind Caddy.
+- **Stdio** (`chavanni mcp`): local user, direct DB, no token/PAN limit.
+- **HTTP** (`/mcp` on `chavanni web`, or `chavanni mcp --http`): Bearer token required, optional expiry and
+  PAN restriction; limited tokens cannot read/request other PANs and report scope `"Selected PANs"`. `mcp
+  --http` defaults to `127.0.0.1`; put a TLS proxy in front if exposing it.
 
-Token CRUD is available in **Settings → Connections** or via `chavanni mcp-token`. Extension tokens, scopes, actions and the shared Inbox → To review queue are described in [Extensions](extensions.md). Find `pan_id`s with `chavanni pans` or `list_pans`. Token labels, person labels and names are length-limited and reject invisible/control characters. Tokens are masked to `chv_***` in logs, including when sent in a query string or percent-encoded.
+Create/list tokens in **Settings → Connections** or `chavanni mcp-token`. Extension tokens use the same
+Connections UI; see [Extensions](extensions.md). Logs mask tokens to `chv_***`.
 
-### MCP write tools
+### Write tools
 
-`submit_statement`, `propose_change` and `publish_report` mirror the REST ingest, change and show doors. They use the same scoped tokens, receipts and To review queue as any other extension, so an agent sees exactly what the owner sees. Example prompts:
+`submit_statement`, `propose_change`, `publish_report` use the same staged/review flow as extensions. Examples:
 
-- "Read this unfamiliar CSV, suggest a column mapping, and submit it as a standard statement for review."
-- "Turn this one-off PDF into a standard statement JSON and submit it."
-- "Explain this Reconcile mismatch as a card on that holding."
-- "Read this demerger filing and propose the cost split as a corporate action."
+- “Read this unfamiliar CSV, suggest a column mapping, and submit it as a standard statement for review.”
+- “Turn this one-off PDF into standard statement JSON and submit it.”
+- “Explain this Reconcile mismatch as a card on that holding.”
+- “Read this demerger filing and propose the cost split as a corporate action.”
 
-Everything an agent submits waits in **Inbox → To review** unless the owner enabled auto-apply for clean files.
+Submissions wait in **Inbox → To review** unless clean-file auto-apply is enabled.

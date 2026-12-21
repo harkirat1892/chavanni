@@ -1,6 +1,7 @@
 # Chavanni
 
-**Chavanni** is a local-first portfolio and Indian tax workbench for a multi-PAN household — stocks, mutual funds, SGBs, EPF/PPF and NPS, with no paid APIs and your ledger kept on your own machine.
+**Chavanni** is a local-first portfolio and Indian tax workbench for a multi-PAN household — stocks, mutual
+funds, SGBs, EPF/PPF and NPS, with no paid APIs and your ledger kept on your own machine.
 
 ## Showcase
 
@@ -16,11 +17,16 @@
 
 ## Features
 
-- **Multi-PAN family ledger** — family or per-PAN scope, immutable append-only SQLite WAL history, manual entries and undoable imports.
-- **Statement imports** — password-protected CAMS/KFintech and NSDL/CDSL CAS PDFs, Zerodha tradebooks, CDSL Easi DPC9/UDiFF and Chavanni CSV, with preview, duplicate/conflict handling and reconciliation.
-- **Portfolio analytics** — TWR vs Nifty 50 (percentage points), XIRR, look-through company exposure, fund overlap, fee drag, Data Health and margin notes.
-- **Tax & income** — Schedule 112A, realized gains, harvesting, dividends/interest and a downloadable tax pack; estimates are clearly marked and are not tax advice.
-- **Private by default** — passkey sign-in, masked PANs and amounts, encrypted secrets, encrypted full backups, and read-only CLI/MCP access.
+- **Multi-PAN family ledger** — family or per-PAN scope, immutable append-only SQLite WAL history, manual
+  entries and undoable imports.
+- **Statement imports** — password-protected CAMS/KFintech and NSDL/CDSL CAS PDFs, Zerodha tradebooks, CDSL
+  Easi DPC9/UDiFF and Chavanni CSV, with preview, duplicate/conflict handling and reconciliation.
+- **Portfolio analytics** — TWR vs Nifty 50 (percentage points), XIRR, look-through company exposure, fund
+  overlap, fee drag, Data Health and margin notes.
+- **Tax & income** — Schedule 112A, realized gains, harvesting, dividends/interest and a downloadable tax
+  pack; estimates are clearly marked and are not tax advice.
+- **Private by default** — passkey sign-in, masked PANs and amounts, encrypted secrets, encrypted full
+  backups, and read-only CLI/MCP access.
 
 ## Quickstart
 
@@ -56,9 +62,12 @@ Open your configured domain and paste the bootstrap token. Prebuilt multi-arch i
 
 ## Documentation
 
-- [Documentation index](docs/README.md) — getting started, user guide, backups, security, CLI/MCP, [extensions](docs/extensions.md), [optional runner](docs/runner.md) and FAQ.
+- [Documentation index](docs/README.md) — getting started, user guide, backups, security, CLI/MCP,
+  [extensions](docs/extensions.md), [optional runner](docs/runner.md) and FAQ.
 - [Changelog](CHANGELOG.md)
-- [Architecture](docs/architecture.md) · [Tax rules](docs/tax-rules.md) · [Tax examples](docs/tax-examples.md) · [Design language](docs/design-language.md) · [NPS](docs/nps.md) · [AMFI fund class decisions](docs/amfi-fund-class-decisions.md)
+- [Architecture](docs/architecture.md) · [Tax rules](docs/tax-rules.md) · [Tax examples](docs/tax-examples.md)
+  · [Design language](docs/design-language.md) · [NPS](docs/nps.md) · [AMFI fund class
+  decisions](docs/amfi-fund-class-decisions.md)
 - [GitHub Issues](https://github.com/shantanugoel/chavanni/issues)
 
 ## License

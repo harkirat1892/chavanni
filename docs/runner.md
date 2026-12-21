@@ -1,15 +1,22 @@
 # Chavanni Runner
 
-`chavanni-runner` is Chavanni's optional local companion for people who want extensions to run in the background and be managed from one place. It ships from this repository as a separate command and Python package, but it is a **separate process**: the Chavanni web server and CLI never import or spawn it, and every extension still works on its own with environment variables and a `chavanni/1` token.
+`chavanni-runner` is an optional local companion for running extensions in the background with a UI instead of
+shell scripts. It ships from the main Chavanni repository as a separate command/process: core web and CLI
+never import or spawn it, and every extension still works standalone with `chavanni/1` HTTP tokens.
 
-Use the runner when you want:
+## What it provides
 
-- a local UI at `http://127.0.0.1:4310` instead of managing shell processes by hand;
-- several independent connections (instances) of the same extension, each with its own token, scopes, settings and local secrets;
-- automatic restarts after a crash, bounded redacted logs, and a local plugin/marketplace browser;
-- extension-owned `auto_check_minutes` schedules without cron, while extensions remain independently runnable.
+- Loopback-only local UI at `http://127.0.0.1:4310` with token login.
+- Official marketplace (`https://github.com/shantanugoel/chavanni-extensions.git`) plus custom local/Git marketplaces.
+- Multiple independent instances of the same extension, each with its own URL, extension ID, token, scopes,
+  settings and local secrets.
+- Immutable plugin snapshots, supervised service processes with crash backoff, one-shot tool runs and bounded
+  redacted logs.
+- Extension-owned automatic schedules (`auto_check_minutes`, default `0` off).
 
-**Connections in Chavanni stays authoritative.** You still add the manifest or instance, approve scopes, choose trust, set non-secret settings and PAN limits, and approve anything in **Inbox → To review**. The runner only stores the local Chavanni URL/token, the extension's own secret environment variables, installed plugin snapshots and process state.
+**Settings → Connections** remains authoritative for scopes, trust, settings, PAN limits, actions and
+approvals. The runner stores only the local Chavanni URL/token, plugin-declared secret env values, snapshots
+and process state.
 
 ## Start
 
@@ -20,38 +27,40 @@ uv sync --python 3.12
 uv run chavanni-runner serve
 ```
 
-The command prints an authorized local UI URL (the token is in the URL fragment, never in server logs or page HTML) and the token file path, default `~/.config/chavanni-runner/api_token`. Open the URL, or paste the token into the UI. Only one runner can use a runner home at a time.
+The command prints an authorized URL (`http://127.0.0.1:4310/#token=...`) and the token file path
+(`~/.config/chavanni-runner/api_token`). The token is in the URL fragment, never server logs or HTML. Only one
+runner can use a runner home at a time.
 
-Runner options:
+Options: `--home <dir>` (`CHAVANNI_RUNNER_HOME`) and `--port <port>` (`CHAVANNI_RUNNER_PORT`). The server
+binds loopback only; API calls require Bearer auth, loopback `Host` and same-origin `Origin` for mutations. Do
+not expose it through a network proxy.
 
-```bash
-chavanni-runner --home ~/.config/chavanni-runner --port 4310 serve
-```
+## First setup
 
-`--port` or `CHAVANNI_RUNNER_PORT` changes the port. The HTTP server binds loopback only (`127.0.0.1`); API calls require `Authorization: Bearer <token>`, a loopback `Host`, and same-origin `Origin` for mutations. Do not put the runner API behind a reverse proxy or expose it to a network.
+1. Start the runner and open the authorized URL.
+2. **Marketplaces:** the official first-party marketplace is registered locally and fetched in the background.
+   Wait for `ready`; if `pending`/`error`, click **Refresh**. Official plugins need no extra trust step;
+   custom/untrusted marketplaces require explicit trust confirmation.
+3. **Plugins:** install a plugin. Its snapshot is copied privately; installation never runs pip.
+4. **Chavanni Connections:** use **Copy manifest** in the runner's Add instance wizard (or `chavanni-runner
+   plugin manifest <id>`), add the connection, approve scopes, copy the extension ID and one-time token.
+5. **Instances → Add instance:** choose the installed plugin, enter name, Chavanni URL
+   (`http://127.0.0.1:8765` by default), extension ID, token and any declared secret env variables.
+   Save/start.
+6. Optional automatic checks: set `auto_check_minutes` in **Connections** per instance. The extension owns the
+   loop; the runner only supervises the process.
 
-## First setup (about 3 minutes)
+## Service vs tool plugins
 
-1. Start the runner and open its authorized URL.
-2. The runner registers the official first-party marketplace (`https://github.com/shantanugoel/chavanni-extensions.git`) and fetches its catalogue in the background on first start. If it is still **pending** or shows an **error** (for example offline), open **Marketplaces** and click **Refresh**; local instances still start and your last good catalogue is kept. Open **Plugins** and install **Mail fetcher**, **Corporate actions**, **Broker converters** or **Push CLI**. Official first-party plugins need no extra trust step. A plugin from a custom or untrusted marketplace asks you to confirm trust because it runs code from that marketplace.
-3. In Chavanni **Settings → Connections**, open **Add extension**, paste the manifest (use **Copy manifest** in the runner's **Add instance** wizard), and approve the scopes you expect. Copy the extension ID and the one-time token.
-4. Back in **Instances → Add instance**, choose the installed plugin, enter the instance name, Chavanni URL (`http://127.0.0.1:8765` by default), extension ID and token, and fill any secret environment variables the plugin declares (for example IMAP host/user/password or Groww account ID). Save and start it.
-5. For an extension with automatic checks, set `auto_check_minutes` in **Connections** for that instance. It is 0 (off) by default. The running extension owns its loop; the runner only supervises the process. `Check now` works whenever the instance is running.
-
-To connect a second independent account, repeat **Add instance** with a second connection from Chavanni. Each runner instance keeps its own extension ID, token, secret environment and logs.
-
-## Service and tool plugins
-
-- **Service** plugins start a long-running process (Mail fetcher and Corporate actions run with `--listen`) and are restarted with backoff if they exit unexpectedly. A crash loop stops automatic restarts and says so in the logs; after fixing the problem use **Start**.
-- **Tool** plugins are one-shot commands (Push CLI and converters). Their `usage` line is shown in the UI. Create an instance to keep its Chavanni URL/token and environment secrets; optionally set **Working folder** (an absolute existing directory; it defaults to your home directory). Type arguments in the instance's **Run arguments** field (quoted shell-style, without invoking a shell), and click **Run once**. Relative file paths resolve from the working folder; absolute paths work as-is. With the CLI, repeat `--arg` after `instance start <id>` and pass one argument per flag; use `--workdir <path>` on `instance add` or `instance update`.
-
-Installing a plugin copies an immutable snapshot. Upgrading it replaces the snapshot and restarts running service instances; if a restart fails, the API and CLI report which instance failed. It stays failed and follows the normal restart backoff/crash-loop protection; check its logs and fix or stop it.
-
-If you used a pre-release runner where the first-party marketplace was bundled, installed plugin records may still invoke old global console scripts. Upgrade each such plugin explicitly in **Plugins** (or uninstall and reinstall it) to switch to its snapshot-local `run.py` launcher; starting a legacy instance whose command is missing reports this actionable upgrade error rather than silently running another binary.
+- **Service** plugins run long processes (Mail fetcher and Corporate actions use `--listen`). Unexpected exits
+  restart with backoff; crash loops set `crash_loop` and tell you in logs. On explicit restart/upgrade failure
+  the instance is reported failed and follows retry/crash-loop rules; check logs or stop it.
+- **Tool** plugins are one-shot commands (Push CLI and converters). Set **Working folder** (absolute existing
+  directory; default user home) and **Run arguments** (shell-style quoting, without a shell), then **Run
+  once**. Relative file paths resolve from the working folder; absolute paths work as-is. CLI equivalent:
+  `chavanni-runner instance start <id> --arg ...`, with `--workdir` on `instance add/update`.
 
 ## CLI
-
-The CLI talks to the running runner daemon through the same authenticated loopback API:
 
 ```bash
 chavanni-runner status
@@ -63,55 +72,65 @@ chavanni-runner plugin manifest mail-fetcher
 chavanni-runner plugin install mail-fetcher
 chavanni-runner plugin install demo-ext --marketplace my-marketplaces --trust
 chavanni-runner plugin upgrade mail-fetcher
-chavanni-runner instance list
+chavanni-runner plugin uninstall mail-fetcher
 chavanni-runner instance add "Gmail statements" --plugin mail-fetcher \
   --url http://127.0.0.1:8765 --extension-id mail-fetcher \
   --token chv_... --env CHAVANNI_IMAP_HOST=imap.gmail.com \
-  --env CHAVANNI_IMAP_USER=you@example.com --env CHAVANNI_IMAP_PASSWORD=app-password \
-  --start
+  --env CHAVANNI_IMAP_USER=you@example.com --env CHAVANNI_IMAP_PASSWORD=app-password --start
+chavanni-runner instance list
 chavanni-runner instance logs gmail-statements
 chavanni-runner instance stop gmail-statements
 chavanni-runner instance remove gmail-statements
 chavanni-runner plugin uninstall mail-fetcher
 ```
 
-For a tool instance, pass arguments after `start`:
+Tool instance arguments:
 
 ```bash
 chavanni-runner instance start push-cli --arg statement.pdf
+chavanni-runner instance add ... --plugin converters --workdir /path/to/statements
 chavanni-runner instance start converters --arg groww --arg groww_stocks_pnl_report.csv
 ```
 
-Relative tool arguments resolve from the instance's working folder (home by default); set it with `instance add ... --workdir /path/to/statements` or `instance update <id> --workdir /path/to/statements`.
+External/untrusted plugins require `--trust` on install/upgrade. `plugin install`/`upgrade` exits non-zero if
+a running service failed to restart.
 
-External marketplace plugins require `--trust` on install/upgrade. `plugin install` and `plugin upgrade` return a non-zero exit code if an upgrade could not restart a running service instance.
+## Files, logs and security
 
-## Files, backups and security
+Runner home default `~/.config/chavanni-runner` (0700 dirs, 0600 files):
 
-The runner home (default `~/.config/chavanni-runner`, or `CHAVANNI_RUNNER_HOME` / `--home`) is private (0700 directories, 0600 files):
+- `state.json` — official/custom marketplaces, installed snapshots, instances and desired state
+- `api_token` — local runner API token
+- `instances/<id>.env.json` — that instance's Chavanni token and declared secret env values
+- `logs/<id>.log` + `.log.1` — redacted, bounded logs (512 KB rotation)
+- `plugins/` — immutable installed plugin snapshots
+- `marketplaces/` — custom marketplace snapshots
+- `official-marketplace/` — official marketplace cache (isolated from custom names)
 
-- `state.json` — instances, marketplaces, plugin snapshots metadata and desired state;
-- `api_token` — local runner API token;
-- `instances/<id>.env.json` — that instance's Chavanni token and declared secret environment variables;
-- `logs/<id>.log` and `.log.1` — redacted, bounded logs (512 KB per file, rotated once);
-- `plugins/` — immutable installed plugin snapshots;
-- `marketplaces/` — custom marketplace snapshots; `official-marketplace/` — official marketplace cache (separate from custom names).
+Secrets are never returned by the API; UI secret fields start blank and edit shows whether a value is set.
+Logs redact the instance token and declared secret values but can still contain plugin output—treat the runner
+home as private. Core backups do not include it. Uninstalling a plugin requires removing its instances first;
+removing an instance deletes its secret file and logs.
 
-Secrets are never returned by the API, and secret fields start blank in the UI; editing shows whether a value is currently set, and leaving it blank keeps it. Logs redact the instance token and declared secret values, but logs can still contain other output from a plugin, so treat the runner home as private.
-
-Chavanni backups do not include the runner home. Back it up separately if you want to keep local secrets and process settings, or recreate instances from Chavanni Connections after restoring core. Uninstalling a plugin requires removing its instances first. Deleting an instance removes its local secret file and logs.
+If you used a pre-release bundled marketplace, old plugin records may invoke removed global console commands;
+upgrade or reinstall those plugins explicitly to switch to snapshot-local launchers. Starting a legacy
+instance with a missing command reports an actionable upgrade error.
 
 ## Docker / Compose
 
-`Dockerfile.runner` builds the runner image from this repository (including the Python dependencies that official snapshot launchers need: `httpx` and `openpyxl`). The runner still binds loopback only, so the optional `docker-compose.runner.yml` uses host networking (Linux, or Docker Desktop with host networking enabled) to make `http://127.0.0.1:4310` reachable from the host without exposing it on any LAN interface:
+`Dockerfile.runner` builds the runner image (includes `git`/`openssh-client` and Python deps
+`httpx`/`openpyxl`). The runner binds loopback only, so `docker-compose.runner.yml` uses host networking
+(Linux or Docker Desktop with host networking enabled):
 
 ```bash
 docker compose -f docker-compose.runner.yml up -d --build
 docker compose -f docker-compose.runner.yml logs -f runner
 ```
 
-The container stores runner state in the named volume `chavanni-runner-data` mounted at `/data` and includes `git`/`openssh-client` for Git marketplaces. The default official marketplace URL is baked in; tests or self-hosters can override it with `CHAVANNI_RUNNER_OFFICIAL_MARKETPLACE_URL` and must set `CHAVANNI_RUNNER_TRUST_OFFICIAL_MARKETPLACE=1` to treat a non-default override as first-party trusted. For tool instances inside the container, mount the working folder and set the instance's working folder (or pass an absolute container path in **Run arguments**).
+State lives in volume `chavanni-runner-data` at `/data`. The official URL is baked in; tests/self-hosters may
+set `CHAVANNI_RUNNER_OFFICIAL_MARKETPLACE_URL` and must also set
+`CHAVANNI_RUNNER_TRUST_OFFICIAL_MARKETPLACE=1` to treat a non-default override as first-party trusted. Mount
+tool working folders into the container and set an instance working folder or use absolute container paths.
+The normal `docker-compose.yml` web/scheduler stack does not include the runner.
 
-`docker-compose.yml` remains the normal Chavanni web/scheduler stack and does not include the runner.
-
-See [Marketplaces and plugin authoring](marketplace.md) for the catalogue/plugin format and custom marketplace rules.
+See [Marketplaces and plugin authoring](marketplace.md) for plugin format and custom sources.
