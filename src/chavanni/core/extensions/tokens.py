@@ -17,6 +17,7 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.extensions.manifest import (
     DEFAULT_LIMITS,
     ManifestError,
+    manifest_canonical_hash,
     parse_manifest,
     validate_settings_values,
 )
@@ -163,6 +164,7 @@ def register_extension(
     raw_token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     prefix = raw_token[:12]
     token_label = " ".join(str(label or clean_name).split())[:200]
+    manifest_toml_text: str | None = None
     with write_tx(conn):
         source_row: sqlite3.Row | None = None
         old_row: sqlite3.Row | None = None
@@ -180,6 +182,7 @@ def register_extension(
                     f"Extension instance '{reconnect_id}' is already connected."
                 )
             assert parsed_manifest is not None
+            manifest_toml_text = str(manifest_toml)
             type_id = str(old_row["type_id"] or old_row["id"])
             manifest = parsed_manifest
             if manifest.id != type_id:
@@ -211,6 +214,8 @@ def register_extension(
             if source_row is None:
                 raise ManifestError(f"Extension '{source_extension_id}' was not found.")
             type_id = str(source_row["type_id"] or source_row["id"])
+            source_toml = source_row["manifest_toml"]
+            manifest_toml_text = str(source_toml) if source_toml is not None else None
             version = str(source_row["version"])
             requested = [str(x) for x in loads(source_row["requested_scopes"], [])]
             schema = loads(source_row["settings_schema"], {})
@@ -234,6 +239,7 @@ def register_extension(
             ext_id = _allocate_instance_id(conn, type_id)
         elif parsed_manifest is not None:
             manifest = parsed_manifest
+            manifest_toml_text = str(manifest_toml)
             type_id = manifest.id
             version = manifest.version
             requested = list(manifest.scopes)
@@ -334,10 +340,10 @@ def register_extension(
             conn.execute(
                 """
                 INSERT INTO extensions (
-                    id, type_id, name, version, contract_version, manifest_json,
+                    id, type_id, name, version, contract_version, manifest_json, manifest_toml,
                     requested_scopes, scopes, trust_level, settings_schema, settings_values,
                     actions_json, limits_json, expected_interval_hours, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ext_id,
@@ -346,6 +352,7 @@ def register_extension(
                     version,
                     contract_version,
                     _json(raw_manifest),
+                    manifest_toml_text,
                     _json(requested),
                     _json(approved),
                     trust_level,
@@ -362,10 +369,10 @@ def register_extension(
             conn.execute(
                 """
                 UPDATE extensions SET type_id = ?, name = ?, version = ?, contract_version = ?,
-                    manifest_json = ?, requested_scopes = ?, scopes = ?, trust_level = ?,
-                    settings_schema = ?, settings_values = ?, actions_json = ?, limits_json = ?,
-                    expected_interval_hours = ?, updated_at = ?, last_seen_at = NULL,
-                    last_polled_at = NULL, paused_at = NULL, revoked_at = NULL
+                    manifest_json = ?, manifest_toml = ?, requested_scopes = ?, scopes = ?,
+                    trust_level = ?, settings_schema = ?, settings_values = ?, actions_json = ?,
+                    limits_json = ?, expected_interval_hours = ?, updated_at = ?,
+                    last_seen_at = NULL, last_polled_at = NULL, paused_at = NULL, revoked_at = NULL
                 WHERE id = ?
                 """,
                 (
@@ -374,6 +381,7 @@ def register_extension(
                     version,
                     contract_version,
                     _json(raw_manifest),
+                    manifest_toml_text,
                     _json(requested),
                     _json(approved),
                     trust_level,
@@ -475,17 +483,52 @@ def update_manifest(
             new_actions = {a.id for a in manifest.actions}
             removed = sorted(old_actions - new_actions)
             planned.append((row, kept_scopes, values, removed))
+        archived: set[tuple[str, str]] = set()
+        for row in siblings:
+            old_json = str(row["manifest_json"] or "")
+            if not old_json or old_json == "{}":
+                continue
+            old_manifest = loads(old_json, {})
+            if not isinstance(old_manifest, dict) or not old_manifest:
+                continue
+            old_hash = manifest_canonical_hash(old_manifest)
+            old_version = str(row["version"])
+            key = (old_hash, old_version)
+            if key in archived:
+                continue
+            archived.add(key)
+            old_toml = row["manifest_toml"] if "manifest_toml" in row.keys() else None
+            conn.execute(
+                """
+                INSERT INTO extension_manifest_history (
+                    extension_id, type_id, version, contract_version, manifest_json,
+                    manifest_toml, manifest_sha256, archived_at, replaced_by_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(row["id"]),
+                    type_id,
+                    old_version,
+                    str(row["contract_version"]),
+                    old_json,
+                    old_toml,
+                    old_hash,
+                    now,
+                    manifest.version,
+                ),
+            )
         for row, kept_scopes, values, removed in planned:
             row_id = str(row["id"])
             conn.execute(
                 """
-                UPDATE extensions SET version = ?, manifest_json = ?, requested_scopes = ?,
-                    scopes = ?, settings_schema = ?, settings_values = ?, actions_json = ?,
-                    limits_json = ?, updated_at = ? WHERE id = ?
+                UPDATE extensions SET version = ?, manifest_json = ?, manifest_toml = ?,
+                    requested_scopes = ?, scopes = ?, settings_schema = ?, settings_values = ?,
+                    actions_json = ?, limits_json = ?, updated_at = ? WHERE id = ?
                 """,
                 (
                     manifest.version,
                     _json(manifest.as_dict()),
+                    manifest_toml,
                     _json(requested),
                     _json(kept_scopes),
                     _json(manifest.settings_schema),
@@ -540,6 +583,41 @@ def update_manifest(
         result = get_extension(conn, str(target["id"])) or {}
         result["updated_instance_ids"] = [str(r["id"]) for r, _, _, _ in planned]
         return result
+
+
+def list_manifest_history(
+    conn: sqlite3.Connection, extension_id: str
+) -> dict[str, Any]:
+    target = conn.execute(
+        "SELECT id, type_id FROM extensions WHERE id = ?", (extension_id,)
+    ).fetchone()
+    if target is None:
+        raise ValueError(f"Extension '{extension_id}' was not found.")
+    type_id = str(target["type_id"] or target["id"])
+    rows = conn.execute(
+        "SELECT * FROM extension_manifest_history WHERE type_id = ? ORDER BY id DESC",
+        (type_id,),
+    ).fetchall()
+    return {
+        "extension_id": str(target["id"]),
+        "type_id": type_id,
+        "history": [
+            {
+                "id": int(row["id"]),
+                "extension_id": row["extension_id"],
+                "type_id": row["type_id"],
+                "version": row["version"],
+                "contract_version": row["contract_version"],
+                "manifest_sha256": row["manifest_sha256"],
+                "archived_at": row["archived_at"],
+                "replaced_by_version": row["replaced_by_version"],
+                "manifest_toml": row["manifest_toml"],
+                "manifest": loads(row["manifest_json"], {}),
+            }
+            for row in rows
+        ],
+    }
+
 
 
 def _require_extension(conn: sqlite3.Connection, extension_id: str) -> sqlite3.Row:

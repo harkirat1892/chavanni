@@ -7,6 +7,7 @@ import type {
   ExtensionCreatedResponse,
   ExtensionDto,
   ManifestPreviewResponse,
+  ManifestUpdatePreviewResponse,
 } from "../lib/extensions";
 import { SettingsSecurityTab } from "../components/settings/SettingsSecurityTab";
 import { SettingsSystemTab } from "../components/settings/SettingsSystemTab";
@@ -44,6 +45,10 @@ export interface SettingsPageProps {
     confirmBackupSecondDir?: boolean
   ) => Promise<PreferencesUpdateResponse>;
   onPreviewManifest: (toml: string) => Promise<ManifestPreviewResponse>;
+  onPreviewExtensionManifest: (
+    id: string,
+    toml: string
+  ) => Promise<ManifestUpdatePreviewResponse>;
   onCreateExtension: (body: Record<string, unknown>) => Promise<ExtensionCreatedResponse>;
   onAddExtensionInstance: (
     id: string,
@@ -116,6 +121,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   accounts,
   onUpdatePreferences,
   onPreviewManifest,
+  onPreviewExtensionManifest,
   onCreateExtension,
   onAddExtensionInstance,
   onUpdateExtension,
@@ -455,6 +461,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           stdioConfigSnippet={stdioConfigSnippet}
           onUpdatePreferences={onUpdatePreferences}
           onPreviewManifest={onPreviewManifest}
+          onPreviewExtensionManifest={onPreviewExtensionManifest}
           onCreateExtension={onCreateExtension}
           onAddExtensionInstance={onAddExtensionInstance}
           onUpdateExtension={onUpdateExtension}

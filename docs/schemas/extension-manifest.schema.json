@@ -9,6 +9,12 @@
     "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
     "version": {"type": "string", "maxLength": 40},
     "contract": {"const": "chavanni/1"},
+    "requires": {
+      "type": "array",
+      "description": "Optional Chavanni feature tokens this extension genuinely needs (for example actions.long_poll). Add only tokens for features the code depends on; additive changes need no manifest or contract bump.",
+      "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+      "uniqueItems": true
+    },
     "scopes": {
       "type": "object",
       "properties": {

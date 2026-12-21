@@ -49,6 +49,7 @@ instance.
 | Receipts | `GET/DELETE /api/ext/receipts/{id}` | States: `received`, `staged`, `needs_review`, `applied`, `rejected`, `failed`, `expired`, `withdrawn`, `undone`; optional `expires_at`, `supersedes` |
 | Events | `GET /api/ext/events?after=<cursor>` | `file.*`, `import.*`, `change.*`, `settings.changed`, `reconcile.mismatch`, `action.*`, scope-filtered |
 | Settings | `GET /api/ext/settings` | Non-secret values only, schema from manifest |
+| Connection | `GET /api/ext/connection` | This token's type, scopes, schema, manifest hash, supported contracts/features and `requires`; never setting values or secrets |
 | Actions | `GET /api/ext/actions/next?wait=30`, `POST /api/ext/actions/{id}/progress`, `/result` | Pull-based long poll with task token; offline behavior `disable` or `queue`; lost claims fail visibly, never rerun |
 | Schema | `GET /api/ext/schema/statement` | Standard statement JSON Schema v1; also [schemas/statement-v1.json](schemas/statement-v1.json) |
 
@@ -63,10 +64,27 @@ review flow as built-in statements.
 
 ## Manifest
 
-`chavanni-extension.toml` fields: `id`, `version`, `contract = "chavanni/1"`, `[scopes]`, optional flat
-`[settings]` schema (non-secret), `[limits]` and `[[actions]]` (`id`, `label`, `when_offline = "disable" |
-"queue"`). Schema: [extension-manifest.schema.json](schemas/extension-manifest.schema.json). Secrets belong in
-the extension's environment, never in settings.
+`chavanni-extension.toml` fields: `id`, `version`, `contract = "chavanni/1"`, optional `requires` feature
+list, `[scopes]`, optional flat `[settings]` schema (non-secret), `[limits]` and `[[actions]]` (`id`, `label`,
+`when_offline = "disable" | "queue"`). Schema: [extension-manifest.schema.json](schemas/extension-manifest.schema.json).
+Secrets belong in the extension's environment, never in settings.
+
+### Compatibility without forced version bumps
+
+- `contract` is the breaking boundary. Within `chavanni/1`, additive API fields/behavior need no contract bump
+  and no extension release merely to say it is still compatible. Extension `version` is release/display only;
+  Chavanni does not match version ranges.
+- `requires` lists only feature tokens the extension genuinely depends on (for example `actions.long_poll`,
+  `reports.cards`). Tokens are append-only within a contract major; do not add one for optional fields or bug
+  fixes. Chavanni rejects unknown tokens when adding/updating a manifest and advertises supported tokens plus
+  its contract list on `GET /api/ext/connection`.
+- New extensions should check `GET /api/ext/connection` at startup (404 on older Chavanni means base
+  `chavanni/1` only) and fail clearly if a required token is missing. Old manifests without `requires` stay valid.
+- Updating a manifest applies type-wide and keeps existing instance state, but removals are lossy: removed
+  scopes revoke approvals, removed actions fail queued/claimed invocations and revoke task tokens, removed
+  settings drop saved values, and changed setting types can reject the update. Connections → Update manifest
+  shows a preview/diff and warnings before applying; replaced manifests are archived for inspection via
+  `GET /api/settings/extensions/{id}/manifest-history`. Prefer expand-then-contract releases.
 
 ## Runner and marketplaces
 

@@ -23,6 +23,7 @@ import {
   type ExtensionCreatedResponse,
   type ExtensionDto,
   type ManifestPreviewResponse,
+  type ManifestUpdatePreviewResponse,
 } from "./lib/extensions";
 
 // Each page and the holding panels load only when they are first needed. ECharts loads separately
@@ -1511,6 +1512,16 @@ export const App: React.FC = () => {
                   }
                 );
                 await refreshData();
+              }}
+              onPreviewExtensionManifest={async (id, toml) => {
+                return apiJson<ManifestUpdatePreviewResponse>(
+                  `/api/settings/extensions/${encodeURIComponent(id)}/manifest/preview`,
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ manifest_toml: toml }),
+                  }
+                );
               }}
               onUpdateExtensionManifest={async (id, toml) => {
                 await apiJson<ExtensionDto>(

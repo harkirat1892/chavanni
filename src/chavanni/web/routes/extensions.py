@@ -29,7 +29,14 @@ from chavanni.core.extensions import actions as ext_actions
 from chavanni.core.extensions import reports as ext_reports
 from chavanni.core.extensions import review as ext_review
 from chavanni.core.extensions import tokens as ext_tokens
-from chavanni.core.extensions.manifest import ManifestError, parse_manifest
+from chavanni.core.extensions.features import EXTENSION_FEATURES
+from chavanni.core.extensions.manifest import (
+    ManifestError,
+    manifest_canonical_hash,
+    manifest_requires,
+    manifest_update_diff,
+    parse_manifest,
+)
 from chavanni.core.extensions.scopes import (
     CONTRACT_VERSION,
     PROPOSE_KINDS,
@@ -155,6 +162,39 @@ def _ext_identity(request: Request, conn: sqlite3.Connection) -> ExtensionIdenti
         )
     ext_tokens.touch_token(conn, identity, version_header=claimed_version)
     return identity
+
+
+def _manifest_text_from_body(body: dict[str, Any], *, required: bool = True) -> str:
+    text = body.get("manifest_toml")
+    if body.get("manifest_base64"):
+        import base64
+        import binascii
+
+        try:
+            text = base64.b64decode(str(body["manifest_base64"])).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="Manifest is not valid base64 UTF-8."
+            ) from exc
+    if not text:
+        if required:
+            raise HTTPException(status_code=400, detail="Send the manifest as manifest_toml.")
+        return ""
+    return str(text)
+
+
+def _manifest_preview_fields(manifest: Any) -> dict[str, Any]:
+    return {
+        "id": manifest.id,
+        "version": manifest.version,
+        "contract": manifest.contract,
+        "requires": list(manifest.requires),
+        "scopes": list(manifest.scopes),
+        "settings": manifest.settings_schema,
+        "actions": [a.as_dict() for a in manifest.actions],
+        "limits": manifest.limits,
+    }
+
 
 
 def _schedule_parse(background: BackgroundTasks, cfg: Config, review_id: int | None) -> None:
@@ -363,6 +403,31 @@ def ext_get_settings(request: Request) -> dict[str, Any]:
             "extension_id": identity.extension_id,
             "values": ext.get("settings_values") or {},
             "schema": ext.get("settings_schema") or {},
+        }
+
+
+@router.get("/api/ext/connection", tags=["extensions"])
+def ext_get_connection(request: Request) -> dict[str, Any]:
+    """Capabilities and this token's connection state (no setting values or secrets)."""
+    with _real_db(request) as (conn, _cfg):
+        identity = _ext_identity(request, conn)
+        ext = ext_tokens.get_extension(conn, identity.extension_id) or {}
+        manifest = ext.get("manifest") if isinstance(ext.get("manifest"), dict) else {}
+        return {
+            "extension_id": identity.extension_id,
+            "type_id": str(ext.get("type_id") or identity.extension_id),
+            "version": str(ext.get("version") or ""),
+            "contract": str(manifest.get("contract") or ext.get("contract_version") or CONTRACT_VERSION),
+            "contracts": sorted(SUPPORTED_CONTRACTS),
+            "features": sorted(EXTENSION_FEATURES),
+            "requires": manifest_requires(manifest),
+            "manifest_sha256": manifest_canonical_hash(manifest),
+            "requested_scopes": list(ext.get("requested_scopes") or []),
+            "approved_scopes": list(ext.get("scopes") or []),
+            "pending_scopes": list(ext.get("pending_scopes") or []),
+            "actions": ext.get("actions") or [],
+            "settings_schema": ext.get("settings_schema") or {},
+            "limits": ext.get("limits") or {},
         }
 
 
@@ -1045,29 +1110,12 @@ def settings_preview_manifest(
     body = body or {}
     with _real_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
-        text = body.get("manifest_toml")
-        if body.get("manifest_base64"):
-            import base64
-
-            try:
-                text = base64.b64decode(str(body["manifest_base64"])).decode("utf-8")
-            except Exception as exc:  # noqa: BLE001
-                raise HTTPException(status_code=400, detail="Manifest is not valid base64 UTF-8.") from exc
-        if not text:
-            raise HTTPException(status_code=400, detail="Send the manifest as manifest_toml.")
+        text = _manifest_text_from_body(body)
         try:
-            manifest = parse_manifest(str(text))
+            manifest = parse_manifest(text)
         except ManifestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {
-            "id": manifest.id,
-            "version": manifest.version,
-            "contract": manifest.contract,
-            "scopes": list(manifest.scopes),
-            "settings": manifest.settings_schema,
-            "actions": [a.as_dict() for a in manifest.actions],
-            "limits": manifest.limits,
-        }
+        return _manifest_preview_fields(manifest)
 
 
 @router.post("/api/settings/extensions", tags=["extensions"])
@@ -1205,6 +1253,54 @@ def settings_add_extension_instance(
         }
 
 
+@router.post("/api/settings/extensions/{extension_id}/manifest/preview", tags=["extensions"])
+def settings_preview_extension_manifest(
+    extension_id: str, request: Request, body: JsonBody = None
+) -> dict[str, Any]:
+    body = body or {}
+    with _real_db(request) as (conn, cfg):
+        require_full_session(request, conn, cfg)
+        ext = ext_tokens.get_extension(conn, extension_id)
+        if ext is None:
+            raise HTTPException(status_code=404, detail="Extension not found.")
+        text = _manifest_text_from_body(body)
+        try:
+            manifest = parse_manifest(text)
+        except ManifestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        type_id = str(ext.get("type_id") or ext.get("id") or extension_id)
+        if manifest.id != type_id:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"This manifest is for '{manifest.id}', but this connection's type is "
+                    f"'{type_id}'. Keep the same type id."
+                ),
+            )
+        current = ext.get("manifest") if isinstance(ext.get("manifest"), dict) else {}
+        result = manifest_update_diff(current, manifest)
+        return {
+            **_manifest_preview_fields(manifest),
+            "current_version": str(ext.get("version") or ""),
+            "manifest_sha256": manifest_canonical_hash(manifest),
+            "changed": result["changed"],
+            "diff": result["diff"],
+            "warnings": result["warnings"],
+        }
+
+
+@router.get("/api/settings/extensions/{extension_id}/manifest-history", tags=["extensions"])
+def settings_manifest_history(
+    extension_id: str, request: Request
+) -> dict[str, Any]:
+    with _real_db(request) as (conn, cfg):
+        require_full_session(request, conn, cfg)
+        try:
+            return ext_tokens.list_manifest_history(conn, extension_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.put("/api/settings/extensions/{extension_id}/manifest", tags=["extensions"])
 def settings_update_manifest(
     extension_id: str, request: Request, body: JsonBody = None
@@ -1212,21 +1308,9 @@ def settings_update_manifest(
     body = body or {}
     with _real_db(request) as (conn, cfg):
         require_full_session(request, conn, cfg)
-        text = body.get("manifest_toml")
-        if body.get("manifest_base64"):
-            import base64
-            import binascii
-
-            try:
-                text = base64.b64decode(str(body["manifest_base64"])).decode("utf-8")
-            except (binascii.Error, UnicodeDecodeError, ValueError) as exc:
-                raise HTTPException(
-                    status_code=400, detail="Manifest is not valid base64 UTF-8."
-                ) from exc
-        if not text:
-            raise HTTPException(status_code=400, detail="Send the manifest as manifest_toml.")
+        text = _manifest_text_from_body(body)
         try:
-            ext = ext_tokens.update_manifest(conn, extension_id, str(text))
+            ext = ext_tokens.update_manifest(conn, extension_id, text)
         except (ManifestError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return ext

@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from chavanni.core.extensions.scopes import CONTRACT_VERSION, manifest_scopes, normalize_scopes
+from chavanni.core.extensions.features import SUPPORTED_EXTENSION_FEATURES
+from chavanni.core.extensions.scopes import (
+    CONTRACT_VERSION,
+    SUPPORTED_CONTRACTS,
+    manifest_scopes,
+    normalize_scopes,
+)
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _VERSION_RE = re.compile(r"^[0-9A-Za-z+._-]{1,40}$")
 _ACTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_FEATURE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SETTING_TYPES = frozenset({"string", "number", "integer", "boolean", "list", "enum", "text"})
 
 DEFAULT_LIMITS = {
@@ -53,6 +63,7 @@ class Manifest:
     settings_schema: dict[str, Any]
     actions: tuple[ActionSpec, ...]
     limits: dict[str, Any]
+    requires: tuple[str, ...]
     raw: dict[str, Any]
 
     def as_dict(self) -> dict[str, Any]:
@@ -60,6 +71,7 @@ class Manifest:
             "id": self.id,
             "version": self.version,
             "contract": self.contract,
+            "requires": list(self.requires),
             "scopes": list(self.scopes),
             "settings": self.settings_schema,
             "actions": [a.as_dict() for a in self.actions],
@@ -158,6 +170,33 @@ def normalize_limits(section: object) -> dict[str, Any]:
     return limits
 
 
+def parse_requires(raw: object) -> tuple[str, ...]:
+    """Validate optional required feature tokens from a manifest's top-level `requires`."""
+    if raw is None:
+        return ()
+    if isinstance(raw, str) or not isinstance(raw, list):
+        raise ManifestError(
+            "The manifest's `requires` field must be a list of feature names, for example "
+            'requires = ["actions.long_poll"].'
+        )
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not _FEATURE_RE.match(item.strip()):
+            raise ManifestError(
+                "Every entry in `requires` must be a feature name such as 'actions.long_poll'."
+            )
+        token = item.strip()
+        if token not in SUPPORTED_EXTENSION_FEATURES:
+            raise ManifestError(
+                f"This extension requires Chavanni feature '{token}', which this Chavanni does "
+                "not support. Update Chavanni or use an extension version that does not need it."
+            )
+        if token not in out:
+            out.append(token)
+    return tuple(out)
+
+
+
 def parse_manifest(text: str) -> Manifest:
     """Parse and validate a manifest TOML string."""
     try:
@@ -176,11 +215,12 @@ def parse_manifest(text: str) -> Manifest:
     if not version or not _VERSION_RE.match(version):
         raise ManifestError("The manifest needs a version such as '0.1.0'.")
     contract = str(raw.get("contract") or CONTRACT_VERSION).strip()
-    if contract != CONTRACT_VERSION:
+    if contract not in SUPPORTED_CONTRACTS:
         raise ManifestError(
             f"The manifest asks for contract '{contract}', which this Chavanni does not support "
-            f"(supported: {CONTRACT_VERSION})."
+            f"(supported: {', '.join(sorted(SUPPORTED_CONTRACTS))})."
         )
+    requires = parse_requires(raw.get("requires"))
     scopes = tuple(manifest_scopes(raw.get("scopes")))
     settings_schema = normalize_settings_schema(raw.get("settings"))
     limits = normalize_limits(raw.get("limits"))
@@ -231,6 +271,7 @@ def parse_manifest(text: str) -> Manifest:
         settings_schema=settings_schema,
         actions=tuple(actions),
         limits=limits,
+        requires=requires,
         raw=raw,
     )
 
@@ -272,3 +313,163 @@ def validate_settings_values(
         if key not in merged and "default" in spec:
             merged[key] = spec["default"]
     return {k: merged[k] for k in props if k in merged}
+
+
+def manifest_requires(manifest: Mapping[str, Any] | None) -> list[str]:
+    """Read `requires` from a stored manifest dict, including older manifests keeping it in raw."""
+    if not isinstance(manifest, Mapping):
+        return []
+    value = manifest.get("requires")
+    if value is None:
+        raw = manifest.get("raw")
+        if isinstance(raw, Mapping):
+            value = raw.get("requires")
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [str(item) for item in value if isinstance(item, str)]
+    return []
+
+
+def _manifest_raw(manifest: Manifest | Mapping[str, Any]) -> Mapping[str, Any]:
+    if isinstance(manifest, Manifest):
+        return manifest.raw
+    if not isinstance(manifest, Mapping):
+        return {}
+    raw = manifest.get("raw")
+    if isinstance(raw, Mapping):
+        return raw
+    return manifest
+
+
+def manifest_canonical_hash(manifest: Manifest | Mapping[str, Any]) -> str:
+    """SHA-256 of normalized manifest TOML content, ignoring formatting and version."""
+    raw = _manifest_raw(manifest)
+    comparable = {key: value for key, value in raw.items() if key != "version"}
+    text = json.dumps(comparable, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _setting_properties(manifest: Mapping[str, Any]) -> Mapping[str, Any]:
+    settings = manifest.get("settings")
+    if isinstance(settings, Mapping) and isinstance(settings.get("properties"), Mapping):
+        return settings["properties"]
+    return {}
+
+
+def _setting_type(spec: object) -> str:
+    if isinstance(spec, Mapping):
+        return str(spec.get("type") or "string").strip().lower()
+    return "string"
+
+
+def manifest_update_diff(
+    current_manifest: Mapping[str, Any], new_manifest: Manifest
+) -> dict[str, Any]:
+    """Compare a stored manifest with a parsed replacement using stable field names."""
+    old_scopes = {str(s) for s in (current_manifest.get("scopes") or []) if isinstance(s, str)}
+    new_scopes = set(new_manifest.scopes)
+    old_props = _setting_properties(current_manifest)
+    new_props = new_manifest.settings_schema.get("properties", {})
+    old_keys = set(str(k) for k in old_props)
+    new_keys = set(str(k) for k in new_props)
+    common_settings = old_keys & new_keys
+    type_changed = sorted(
+        key for key in common_settings
+        if _setting_type(old_props.get(key)) != _setting_type(new_props.get(key))
+    )
+    changed_settings = sorted(
+        key for key in common_settings
+        if key not in type_changed
+        and _canonical_json(old_props.get(key)) != _canonical_json(new_props.get(key))
+    )
+    old_actions = {
+        str(item.get("id")): item
+        for item in (current_manifest.get("actions") or [])
+        if isinstance(item, Mapping) and item.get("id")
+    }
+    new_actions = {item.id: item.as_dict() for item in new_manifest.actions}
+    old_limits = current_manifest.get("limits")
+    if not isinstance(old_limits, Mapping):
+        old_limits = {}
+    new_limits = new_manifest.limits
+    limits_changed = sorted(
+        key for key in set(old_limits) | set(new_limits)
+        if _canonical_json(old_limits.get(key)) != _canonical_json(new_limits.get(key))
+    )
+    old_requires = set(manifest_requires(current_manifest))
+    new_requires = set(new_manifest.requires)
+    old_raw = _manifest_raw(current_manifest)
+    new_raw = new_manifest.raw
+    ignored_raw = {"id", "version", "contract", "requires", "scopes", "settings", "actions", "limits"}
+    other_changed = sorted(
+        key for key in (set(old_raw) | set(new_raw)) - ignored_raw
+        if _canonical_json(old_raw.get(key)) != _canonical_json(new_raw.get(key))
+    )
+    old_contract = str(current_manifest.get("contract") or CONTRACT_VERSION)
+    contract = {"from": old_contract, "to": new_manifest.contract} if old_contract != new_manifest.contract else None
+    diff = {
+        "contract": contract,
+        "requires": {
+            "added": sorted(new_requires - old_requires),
+            "removed": sorted(old_requires - new_requires),
+        },
+        "scopes": {
+            "added": sorted(new_scopes - old_scopes),
+            "removed": sorted(old_scopes - new_scopes),
+        },
+        "settings": {
+            "added": sorted(new_keys - old_keys),
+            "removed": sorted(old_keys - new_keys),
+            "type_changed": type_changed,
+            "changed": changed_settings,
+        },
+        "actions": {
+            "added": sorted(set(new_actions) - set(old_actions)),
+            "removed": sorted(set(old_actions) - set(new_actions)),
+            "changed": sorted(
+                key for key in set(old_actions) & set(new_actions)
+                if _canonical_json(old_actions[key]) != _canonical_json(new_actions[key])
+            ),
+        },
+        "limits": {"changed": limits_changed},
+        "other_changed": other_changed,
+    }
+    warnings: list[str] = []
+    if diff["scopes"]["removed"]:
+        warnings.append(
+            "Removing scopes revokes those approvals on every instance; adding them back later "
+            "needs re-approval."
+        )
+    if diff["actions"]["removed"]:
+        warnings.append(
+            "Removing actions fails queued or claimed invocations and revokes their task tokens."
+        )
+    if diff["settings"]["removed"]:
+        warnings.append(
+            "Removing settings drops those saved values from every instance."
+        )
+    if diff["settings"]["type_changed"]:
+        warnings.append(
+            "Changing a setting's type can reject the update if an instance has an incompatible "
+            "saved value; fix that instance's setting first."
+        )
+    return {
+        "changed": bool(
+            contract
+            or any(diff["requires"].values())
+            or any(diff["scopes"].values())
+            or any(diff["settings"].values())
+            or any(diff["actions"].values())
+            or diff["limits"]["changed"]
+            or other_changed
+        ),
+        "diff": diff,
+        "warnings": warnings,
+    }

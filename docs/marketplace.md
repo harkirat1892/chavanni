@@ -78,7 +78,9 @@ Example `runner.json`:
 - `env`: declared local secret env names. Values stay in the runner's private instance file.
   Runtime/linker/core names (`LD_*`, `DYLD_*`, `PYTHON*`, `PATH`, `HOME`, `CHAVANNI_*`, etc.) are rejected.
 - `usage`: required for tool plugins; shown in UI and `plugin list`.
-- Manifest ID/version/contract must match the marketplace entry; contract is `chavanni/1`.
+- Manifest ID/version/contract must match the marketplace entry; contract is `chavanni/1`. Optional
+  `requires` feature tokens declare behavior the extension needs; additive changes don’t require bumping
+  `contract` or republishing an unchanged extension.
 
 Plugins still need a connection in Chavanni **Settings → Connections** for a token/scopes. The runner never
 asks Chavanni to approve or write anything on its own.

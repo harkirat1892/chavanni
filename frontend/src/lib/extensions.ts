@@ -108,10 +108,34 @@ export interface ManifestPreviewResponse {
   id: string;
   version: string;
   contract: string;
+  requires: string[];
   scopes: string[];
   settings: ExtensionSettingsSchema;
   actions: ExtensionActionDto[];
   limits: Record<string, unknown>;
+}
+
+export interface ManifestDiffBucket {
+  added: string[];
+  removed: string[];
+}
+
+export interface ManifestUpdateDiff {
+  contract: { from: string; to: string } | null;
+  requires: ManifestDiffBucket;
+  scopes: ManifestDiffBucket;
+  settings: ManifestDiffBucket & { type_changed: string[]; changed: string[] };
+  actions: ManifestDiffBucket & { changed: string[] };
+  limits: { changed: string[] };
+  other_changed: string[];
+}
+
+export interface ManifestUpdatePreviewResponse extends ManifestPreviewResponse {
+  current_version: string;
+  manifest_sha256: string;
+  changed: boolean;
+  diff: ManifestUpdateDiff;
+  warnings: string[];
 }
 
 export interface ReviewEvidenceQuote {

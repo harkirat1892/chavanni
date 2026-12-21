@@ -24,6 +24,7 @@ import {
   type ExtensionSettingProperty,
   type ExtensionSettingsSchema,
   type ManifestPreviewResponse,
+  type ManifestUpdatePreviewResponse,
 } from "../../lib/extensions";
 import { formatIst, formatIstDate } from "../../lib/istDate";
 import { maskPanText } from "../../lib/pan";
@@ -994,6 +995,219 @@ function AddConnectionPanel({
   );
 }
 
+function ManifestDiffGroup({
+  label,
+  added = [],
+  removed = [],
+  extra = [],
+}: {
+  label: string;
+  added?: string[];
+  removed?: string[];
+  extra?: string[];
+}) {
+  if (added.length === 0 && removed.length === 0 && extra.length === 0) return null;
+  return (
+    <>
+      {added.map((value) => (
+        <li key={`add-${label}-${value}`} className="text-[var(--cv-gain)]">
+          + {label}: {value}
+        </li>
+      ))}
+      {removed.map((value) => (
+        <li key={`remove-${label}-${value}`} className="text-[var(--cv-loss)]">
+          - {label}: {value}
+        </li>
+      ))}
+      {extra.map((value) => (
+        <li key={`extra-${label}-${value}`}>{label}: {value}</li>
+      ))}
+    </>
+  );
+}
+
+function ManifestUpdateControl({
+  ext,
+  onPreview,
+  onUpdate,
+}: {
+  ext: ExtensionDto;
+  onPreview: (id: string, toml: string) => Promise<ManifestUpdatePreviewResponse>;
+  onUpdate: (id: string, toml: string) => Promise<void>;
+}) {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [preview, setPreview] = useState<ManifestUpdatePreviewResponse | null>(null);
+  const [sourceToml, setSourceToml] = useState("");
+  const [status, setStatus] = useState<string | null>(null);
+
+  const closePanel = () => {
+    if (busy) return;
+    setPanelOpen(false);
+    setErr(null);
+    setPreview(null);
+    setSourceToml("");
+  };
+  const diff = preview?.diff;
+
+  return (
+    <>
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".toml,text/plain"
+        aria-label={`Choose updated manifest file for ${ext.name}`}
+        className="sr-only"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          setStatus(null);
+          setErr(null);
+          setPreview(null);
+          setSourceToml("");
+          setPanelOpen(true);
+          setBusy(true);
+          void f
+            .text()
+            .then(async (toml) => {
+              setSourceToml(toml);
+              const next = await onPreview(ext.id, toml);
+              setPreview(next);
+            })
+            .catch((e2) => setErr(e2 instanceof Error ? e2.message : "Could not preview manifest."))
+            .finally(() => setBusy(false));
+        }}
+      />
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => fileRef.current?.click()}
+        className={btnNeutral}
+      >
+        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+        Update manifest
+      </button>
+      {status && (
+        <span role="status" className="text-[11.5px] text-[var(--cv-ink-muted)]">
+          {status}
+        </span>
+      )}
+      <RightPanel
+        open={panelOpen}
+        title={`Update manifest · ${ext.name}`}
+        subtitle={ext.type_id || ext.id}
+        onClose={closePanel}
+      >
+        <div className="space-y-4">
+          {busy && !preview && (
+            <p className="text-[12.5px] text-[var(--cv-ink-muted)]">Reading and checking manifest…</p>
+          )}
+          {err && (
+            <div role="alert" className="text-[12px] text-[var(--cv-error)]">
+              {err}
+            </div>
+          )}
+          {preview && diff && (
+            <>
+              <div>
+                <div className="text-[13px] font-semibold">
+                  v{preview.current_version} → v{preview.version}
+                </div>
+                <div className="text-[11.5px] text-[var(--cv-ink-muted)] mt-0.5">
+                  Contract <span className="font-mono-code">{preview.contract}</span>
+                  {preview.requires.length > 0 && (
+                    <> · requires {preview.requires.join(", ")}</>
+                  )}
+                </div>
+              </div>
+              {preview.changed ? (
+                <div>
+                  <div className="text-[12px] font-semibold mb-1">Changes for every instance of this type</div>
+                  <ul className="space-y-1 text-[12px] font-mono-code break-words p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
+                    {diff.contract && (
+                      <li>
+                        contract: {diff.contract.from} → {diff.contract.to}
+                      </li>
+                    )}
+                    <ManifestDiffGroup label="requires" {...diff.requires} />
+                    <ManifestDiffGroup label="scopes" {...diff.scopes} />
+                    <ManifestDiffGroup
+                      label="settings"
+                      added={diff.settings.added}
+                      removed={diff.settings.removed}
+                      extra={[
+                        ...diff.settings.type_changed.map((v) => `type changed: ${v}`),
+                        ...diff.settings.changed.map((v) => `changed: ${v}`),
+                      ]}
+                    />
+                    <ManifestDiffGroup
+                      label="actions"
+                      added={diff.actions.added}
+                      removed={diff.actions.removed}
+                      extra={diff.actions.changed.map((v) => `changed: ${v}`)}
+                    />
+                    <ManifestDiffGroup label="limits changed" added={diff.limits.changed} />
+                    {diff.other_changed.length > 0 && (
+                      <li>other fields changed: {diff.other_changed.join(", ")}</li>
+                    )}
+                  </ul>
+                </div>
+              ) : (
+                <p className="text-[12.5px] text-[var(--cv-ink-muted)]">
+                  No schema changes in this manifest.
+                </p>
+              )}
+              {preview.warnings.map((warning) => (
+                <div
+                  key={warning}
+                  role="note"
+                  className="p-2.5 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-warning)]"
+                >
+                  {warning}
+                </div>
+              ))}
+              <p className="text-[11.5px] text-[var(--cv-ink-muted)]">
+                New scopes wait for your approval on each instance. Existing scopes, names and settings stay with each instance.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  className={btnPrimary}
+                  onClick={() => {
+                    setBusy(true);
+                    setErr(null);
+                    void onUpdate(ext.id, sourceToml)
+                      .then(() => {
+                        setPanelOpen(false);
+                        setPreview(null);
+                        setSourceToml("");
+                        setStatus("Manifest updated.");
+                      })
+                      .catch((e) => setErr(e instanceof Error ? e.message : "Could not update manifest."))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  Apply manifest update
+                </button>
+                <button type="button" disabled={busy} className={btnNeutral} onClick={closePanel}>
+                  Cancel
+                </button>
+              </div>
+            </>
+          )}
+          {!busy && !preview && !err && (
+            <p className="text-[12.5px] text-[var(--cv-ink-muted)]">Choose a manifest file to preview changes.</p>
+          )}
+        </div>
+      </RightPanel>
+    </>
+  );
+}
+
 function ExtensionRow({
   ext,
   pans,
@@ -1001,6 +1215,7 @@ function ExtensionRow({
   onToggle,
   onOpenAddInstance,
   onUpdate,
+  onPreviewManifestUpdate,
   onUpdateManifest,
   onResume,
   onRevoke,
@@ -1014,6 +1229,10 @@ function ExtensionRow({
   onToggle: () => void;
   onOpenAddInstance: () => void;
   onUpdate: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  onPreviewManifestUpdate: (
+    id: string,
+    toml: string
+  ) => Promise<ManifestUpdatePreviewResponse>;
   onUpdateManifest: (id: string, toml: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
   onRevoke: (id: string) => Promise<void>;
@@ -1030,7 +1249,6 @@ function ExtensionRow({
   const [intervalDraft, setIntervalDraft] = useState(
     ext.expected_interval_hours == null ? "" : String(ext.expected_interval_hours)
   );
-  const manifestInputRef = useRef<HTMLInputElement | null>(null);
   const activeTokens = ext.tokens.filter((t) => !t.revoked_at);
   const paused = !!ext.paused_at || activeTokens.some((t) => !!t.paused_at);
   const bodyId = `connection-body-${ext.id}`;
@@ -1406,34 +1624,11 @@ function ExtensionRow({
                 </button>
               )}
               {!hideTypeActions && kind === "extension" && ext.manifest && Object.keys(ext.manifest).length > 0 && (
-                <>
-                  <input
-                    ref={manifestInputRef}
-                    type="file"
-                    accept=".toml,text/plain"
-                    aria-label="Choose updated manifest file"
-                    className="sr-only"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      if (!f) return;
-                      void f.text().then((text) =>
-                        run("Manifest updated. Any new scopes wait for your approval.", () =>
-                          onUpdateManifest(ext.id, text)
-                        )
-                      );
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => manifestInputRef.current?.click()}
-                    className={btnNeutral}
-                  >
-                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    Update manifest
-                  </button>
-                </>
+                <ManifestUpdateControl
+                  ext={ext}
+                  onPreview={onPreviewManifestUpdate}
+                  onUpdate={onUpdateManifest}
+                />
               )}
               {confirmRevoke ? (
                 <>
@@ -1564,16 +1759,18 @@ function TypeGroupHeader({
   ext,
   count,
   onOpenAddInstance,
+  onPreviewManifestUpdate,
   onUpdateManifest,
 }: {
   ext: ExtensionDto;
   count: number;
   onOpenAddInstance: () => void;
+  onPreviewManifestUpdate: (
+    id: string,
+    toml: string
+  ) => Promise<ManifestUpdatePreviewResponse>;
   onUpdateManifest: (id: string, toml: string) => Promise<void>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
       <div>
@@ -1591,34 +1788,13 @@ function TypeGroupHeader({
           Add instance
         </button>
         {ext.manifest && Object.keys(ext.manifest).length > 0 && (
-          <>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".toml,text/plain"
-              aria-label={`Choose updated manifest file for ${ext.name}`}
-              className="sr-only"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = "";
-                if (!f) return;
-                setBusy(true);
-                setErr(null);
-                void f
-                  .text()
-                  .then((text) => onUpdateManifest(ext.id, text))
-                  .catch((e2) => setErr(e2 instanceof Error ? e2.message : "Could not update manifest."))
-                  .finally(() => setBusy(false));
-              }}
-            />
-            <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className={btnNeutral}>
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              Update manifest
-            </button>
-          </>
+          <ManifestUpdateControl
+            ext={ext}
+            onPreview={onPreviewManifestUpdate}
+            onUpdate={onUpdateManifest}
+          />
         )}
       </div>
-      {err && <div role="alert" className="w-full text-[12px] text-[var(--cv-error)]">{err}</div>}
     </div>
   );
 }
@@ -1642,6 +1818,10 @@ export const SettingsConnectionsTab: React.FC<{
     body: Record<string, unknown>
   ) => Promise<ExtensionCreatedResponse>;
   onUpdateExtension: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  onPreviewExtensionManifest: (
+    id: string,
+    toml: string
+  ) => Promise<ManifestUpdatePreviewResponse>;
   onUpdateExtensionManifest: (id: string, toml: string) => Promise<void>;
   onResumeExtension: (id: string) => Promise<void>;
   onRevokeExtension: (id: string) => Promise<void>;
@@ -1663,6 +1843,7 @@ export const SettingsConnectionsTab: React.FC<{
   onCreateExtension,
   onAddExtensionInstance,
   onUpdateExtension,
+  onPreviewExtensionManifest,
   onUpdateExtensionManifest,
   onResumeExtension,
   onRevokeExtension,
@@ -1810,6 +1991,7 @@ export const SettingsConnectionsTab: React.FC<{
                       ext={first}
                       count={items.length}
                       onOpenAddInstance={() => openAdd("instance", first)}
+                      onPreviewManifestUpdate={onPreviewExtensionManifest}
                       onUpdateManifest={onUpdateExtensionManifest}
                     />
                   )}
@@ -1822,6 +2004,7 @@ export const SettingsConnectionsTab: React.FC<{
                       onToggle={() => setExpandedId((cur) => (cur === ext.id ? null : ext.id))}
                       onOpenAddInstance={() => openAdd("instance", ext)}
                       onUpdate={onUpdateExtension}
+                      onPreviewManifestUpdate={onPreviewExtensionManifest}
                       onUpdateManifest={onUpdateExtensionManifest}
                       onResume={onResumeExtension}
                       onRevoke={onRevokeExtension}
