@@ -155,6 +155,12 @@ def _cmd_marketplace(args: argparse.Namespace) -> int:
 def _print_preview(data: dict[str, Any]) -> None:
     current = data.get("current")
     target = data.get("target") or {}
+    if data.get("up_to_date") and current:
+        print(
+            f"Plugin {data.get('plugin_id')}: v{current.get('version')} "
+            "(already at this snapshot)"
+        )
+        return
     print(
         f"Plugin {data.get('plugin_id')}: "
         + (f"v{current.get('version')} -> " if current else "")
@@ -170,9 +176,8 @@ def _print_preview(data: dict[str, Any]) -> None:
     elif data.get("trust_changed"):
         trust += " — trust changed"
     print(f"  Trust: {trust}")
-    if data.get("up_to_date"):
-        print("  Already at this snapshot.")
-        return
+    if data.get("blocked_reason"):
+        print(f"  Blocked: {data['blocked_reason']}")
     manifest = data.get("manifest") or {}
     diff = manifest.get("diff") or {}
     if manifest.get("changed"):
@@ -229,6 +234,8 @@ def _print_preview(data: dict[str, Any]) -> None:
             print(f"    usage: {rdiff['usage'].get('from')} -> {rdiff['usage'].get('to')}")
         if rdiff.get("schema"):
             print(f"    schema: {rdiff['schema'].get('from')} -> {rdiff['schema'].get('to')}")
+        if rdiff.get("other_changed"):
+            print(f"    other fields changed: {', '.join(rdiff['other_changed'])}")
     if data.get("restart_required"):
         print(
             "  Restart affected running service instances: "
@@ -264,6 +271,8 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
                 f"{entry.get('marketplace')}\t{entry.get('activation_status') or ''}\t"
                 f"{marker}\t{entry.get('activated_at') or entry.get('installed_at') or ''}"
             )
+            if entry.get("activation_error"):
+                print(f"    error: {entry['activation_error']}")
         return 0
     if args.action == "list":
         data = _request(args, "GET", "/api/plugins")

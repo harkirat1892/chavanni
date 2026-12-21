@@ -114,10 +114,13 @@ chavanni-runner instance start converters --arg groww --arg groww_stocks_pnl_rep
 External/untrusted plugins require `--trust` on install/upgrade. `plugin upgrade --dry-run` prints the update
 preview without switching snapshots. The runner keeps the active snapshot plus two previous snapshots per
 plugin; successful activation prunes older ones, while a failed service restart keeps all snapshots and marks
-the active snapshot failed so you can inspect logs and roll back. `plugin install`/`upgrade`/`rollback` exits
-non-zero if a running service failed to restart. `plugin rollback` defaults to the previous snapshot or accepts
-`--to <version|digest>`. Uninstalling removes the active and retained snapshots. Marketplace refresh is
-catalogue-only; plugin code changes only on explicit install/upgrade/rollback.
+the active snapshot failed so you can inspect logs and roll back. Rollback verifies the retained snapshot digest
+and refuses tampered content. A plugin's service/tool mode cannot change while extensions use it; remove them
+first. An update preview is bound to the previewed digest/source, so if the marketplace changes before
+confirmation, review again. `plugin install`/`upgrade`/`rollback` exits non-zero if a running service failed to
+restart. `plugin rollback` defaults to the previous snapshot or accepts `--to <version|digest>`. Uninstalling
+removes the active and retained snapshots. Marketplace refresh is catalogue-only; plugin code changes only on
+explicit install/upgrade/rollback.
 
 ## Files, logs and security
 

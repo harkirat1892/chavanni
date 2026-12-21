@@ -582,34 +582,71 @@ class _Handler(BaseHTTPRequestHandler):
             upgrade_flag = self._bool_body(body, "upgrade")
             trust = self._bool_body(body, "trust")
             upgrade = rest[1] == "upgrade" or upgrade_flag
-            rec = mkt.install_plugin(
-                store,
-                rest[0],
-                marketplace=body.get("marketplace"),
-                trust_external=trust,
-                upgrade=upgrade,
-            )
-            restarted: list[str] = []
-            restart_errors: list[dict[str, str]] = []
-            if upgrade:
-                restarted, restart_errors = self._restart_plugin_services(rec["id"])
-                error_text = "; ".join(
-                    f"{item['id']}: {item['error']}" for item in restart_errors
+
+            def opt_str(field: str, limit: int = 256) -> str | None:
+                value = body.get(field)
+                if value is None:
+                    return None
+                if not isinstance(value, str) or len(value) > limit:
+                    raise RunnerError(f"{field} must be text.")
+                return value
+
+            def opt_bool(field: str) -> bool | None:
+                if field not in body or body.get(field) is None:
+                    return None
+                value = body.get(field)
+                if not isinstance(value, bool):
+                    raise RunnerError(f"{field} must be true or false.")
+                return value
+
+            with self.daemon.lifecycle_lock:
+                rec, changed = mkt.install_plugin_with_result(
+                    store,
+                    rest[0],
+                    marketplace=body.get("marketplace"),
+                    trust_external=trust,
+                    upgrade=upgrade,
+                    expected_digest=opt_str("expected_digest"),
+                    expected_marketplace=opt_str("expected_marketplace"),
+                    expected_source=opt_str("expected_source", 2000),
+                    expected_official=opt_bool("expected_official"),
+                    expected_trusted=opt_bool("expected_trusted"),
                 )
-                mkt.finalize_plugin_activation(
-                    store, rec["id"], error=error_text or None
-                )
-            else:
-                mkt.finalize_plugin_activation(store, rec["id"])
-            public = {
-                k: v
-                for k, v in mkt.get_installed_plugin(store, rec["id"]).items()
-                if k not in ("path", "absolute_path")
-            }
+                restarted: list[str] = []
+                restart_errors: list[dict[str, str]] = []
+                if changed:
+                    if upgrade:
+                        restarted, restart_errors = self._restart_plugin_services(
+                            rec["id"]
+                        )
+                        error_text = "; ".join(
+                            f"{item['id']}: {item['error']}"
+                            for item in restart_errors
+                        )
+                        mkt.finalize_plugin_activation(
+                            store,
+                            rec["id"],
+                            error=error_text or None,
+                            expected_digest=str(rec.get("digest") or ""),
+                            expected_path=str(rec.get("path") or ""),
+                        )
+                    else:
+                        mkt.finalize_plugin_activation(
+                            store,
+                            rec["id"],
+                            expected_digest=str(rec.get("digest") or ""),
+                            expected_path=str(rec.get("path") or ""),
+                        )
+                public = {
+                    k: v
+                    for k, v in mkt.get_installed_plugin(store, rec["id"]).items()
+                    if k not in ("path", "absolute_path")
+                }
             self._send(
                 200,
                 {
                     "plugin": public,
+                    "changed": changed,
                     "restarted": restarted,
                     "restart_errors": restart_errors,
                 },
@@ -617,17 +654,24 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if len(rest) == 2 and method == "POST" and rest[1] == "rollback":
             body = self._read_json()
-            rec = mkt.rollback_plugin(store, rest[0], to=body.get("to"))
-            restarted, restart_errors = self._restart_plugin_services(rec["id"])
-            error_text = "; ".join(
-                f"{item['id']}: {item['error']}" for item in restart_errors
-            )
-            mkt.finalize_plugin_activation(store, rec["id"], error=error_text or None)
-            public = {
-                k: v
-                for k, v in mkt.get_installed_plugin(store, rec["id"]).items()
-                if k not in ("path", "absolute_path")
-            }
+            with self.daemon.lifecycle_lock:
+                rec = mkt.rollback_plugin(store, rest[0], to=body.get("to"))
+                restarted, restart_errors = self._restart_plugin_services(rec["id"])
+                error_text = "; ".join(
+                    f"{item['id']}: {item['error']}" for item in restart_errors
+                )
+                mkt.finalize_plugin_activation(
+                    store,
+                    rec["id"],
+                    error=error_text or None,
+                    expected_digest=str(rec.get("digest") or ""),
+                    expected_path=str(rec.get("path") or ""),
+                )
+                public = {
+                    k: v
+                    for k, v in mkt.get_installed_plugin(store, rec["id"]).items()
+                    if k not in ("path", "absolute_path")
+                }
             self._send(
                 200,
                 {

@@ -1059,6 +1059,15 @@ def test_runner_ui_reuses_chavanni_design_tokens():
         assert text in UI_HTML
     assert "box-shadow" not in UI_HTML.split("</style>", 1)[0]
     assert "@import" not in UI_HTML
+    for marker in (
+        "history: (inst && inst.history) || []",
+        'data-action="rollback-plugin"',
+        "renderPluginHistory",
+        "activation_status",
+        "activation_error",
+        "Snapshots & rollback",
+    ):
+        assert marker in UI_HTML
 
 
 def test_service_update_restart_failure_preserves_snapshots_rollback_and_cli_preview(tmp_path: Path, capsys):
@@ -1100,6 +1109,7 @@ def test_service_update_restart_failure_preserves_snapshots_rollback_and_cli_pre
             )
             meta = json.loads((plugin / "runner.json").read_text())
             meta["command"] = ["definitely-missing-runner-command", "--listen"]
+            meta["timeout"] = 30
             (plugin / "runner.json").write_text(json.dumps(meta))
             idx = json.loads((source / "chavanni-marketplace.json").read_text())
             idx["plugins"][0]["version"] = "0.2.0"
@@ -1108,6 +1118,7 @@ def test_service_update_restart_failure_preserves_snapshots_rollback_and_cli_pre
             preview = client.get("/api/plugins/demo-ext/preview?marketplace=fail").json()
             assert preview["version_changed"] is True
             assert preview["runner"]["diff"]["command"]["to"][0] == "definitely-missing-runner-command"
+            assert preview["runner"]["diff"]["other_changed"] == ["timeout"]
             assert preview["restart_required"] is True
             assert preview["affected_instances"] == [iid]
             assert client.get("/api/plugins/demo-ext/history").json()["history"][0]["is_active"] is True
@@ -1125,6 +1136,12 @@ def test_service_update_restart_failure_preserves_snapshots_rollback_and_cli_pre
             assert (store.home / bundle["active"]["path"]).is_dir()
             history = client.get("/api/plugins/demo-ext/history").json()["history"]
             assert history[0]["activation_status"] == "failed"
+            # Re-requesting the same failed snapshot is a no-op and must not clear failure status.
+            noop = client.post("/api/plugins/demo-ext/upgrade", json={"trust": True})
+            assert noop.status_code == 200
+            assert noop.json()["changed"] is False
+            assert noop.json()["plugin"]["activation_status"] == "failed"
+            assert len(store.load()["plugins"]["demo-ext"]["history"]) == 1
             rolled = client.post("/api/plugins/demo-ext/rollback", json={})
             assert rolled.status_code == 200
             rolled_data = rolled.json()
@@ -1144,10 +1161,76 @@ def test_service_update_restart_failure_preserves_snapshots_rollback_and_cli_pre
             out = capsys.readouterr().out
             assert "v0.1.0" in out and "v0.2.0" in out
             assert "definitely-missing-runner-command" in out
+            assert "timeout" in out
             assert "--dry-run" not in out
             assert store.load()["plugins"]["demo-ext"]["active"]["version"] == "0.1.0"
             assert cli.main([*base_args, "plugin", "history", "demo-ext"]) == 0
             out = capsys.readouterr().out
             assert "active" in out and "previous" in out and "0.2.0" in out
+            assert "error:" in out
+    finally:
+        server.stop()
+
+
+def test_api_preview_confirmation_binds_digest_and_marketplace_identity(tmp_path: Path):
+    source = tmp_path / "bind-market"
+    _market_source(source, mode="tool", script="print('V1', flush=True)\n")
+    _, server = _start_server(tmp_path)
+    try:
+        with _client(server) as client:
+            assert client.post(
+                "/api/marketplaces", json={"name": "bind", "source": str(source)}
+            ).status_code == 201
+            assert client.post(
+                "/api/plugins/demo-ext/install", json={"trust": True}
+            ).status_code == 200
+            plugin = source / "extensions" / "demo"
+            (plugin / "plugin.py").write_text("print('V2', flush=True)\n")
+            (plugin / "chavanni-extension.toml").write_text(
+                'id = "demo-ext"\nversion = "0.2.0"\ncontract = "chavanni/1"\n'
+            )
+            idx = json.loads((source / "chavanni-marketplace.json").read_text())
+            idx["plugins"][0]["version"] = "0.2.0"
+            (source / "chavanni-marketplace.json").write_text(json.dumps(idx))
+            assert client.post("/api/marketplaces/bind/update", json={}).status_code == 200
+            preview = client.get("/api/plugins/demo-ext/preview?marketplace=bind").json()
+            target = preview["target"]
+            # Marketplace changes again after the preview was shown.
+            (plugin / "plugin.py").write_text("print('V3', flush=True)\n")
+            (plugin / "chavanni-extension.toml").write_text(
+                'id = "demo-ext"\nversion = "0.3.0"\ncontract = "chavanni/1"\n'
+            )
+            idx["plugins"][0]["version"] = "0.3.0"
+            (source / "chavanni-marketplace.json").write_text(json.dumps(idx))
+            assert client.post("/api/marketplaces/bind/update", json={}).status_code == 200
+            stale_body = {
+                "trust": True,
+                "upgrade": True,
+                "expected_digest": target["digest"],
+                "expected_marketplace": target["marketplace"],
+                "expected_source": target["marketplace_source"],
+                "expected_official": target["official"],
+                "expected_trusted": target["trusted"],
+            }
+            stale = client.post("/api/plugins/demo-ext/upgrade", json=stale_body)
+            assert stale.status_code == 400
+            assert "changed since the preview" in stale.json()["error"].lower()
+            assert client.get("/api/plugins").json()["installed"][0]["version"] == "0.1.0"
+            fresh = client.get("/api/plugins/demo-ext/preview?marketplace=bind").json()
+            fresh_target = fresh["target"]
+            ok = client.post(
+                "/api/plugins/demo-ext/upgrade",
+                json={
+                    "trust": True,
+                    "upgrade": True,
+                    "expected_digest": fresh_target["digest"],
+                    "expected_marketplace": fresh_target["marketplace"],
+                    "expected_source": fresh_target["marketplace_source"],
+                    "expected_official": fresh_target["official"],
+                    "expected_trusted": fresh_target["trusted"],
+                },
+            )
+            assert ok.status_code == 200
+            assert ok.json()["plugin"]["version"] == "0.3.0"
     finally:
         server.stop()

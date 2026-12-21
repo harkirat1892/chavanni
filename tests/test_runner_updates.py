@@ -22,6 +22,7 @@ def _write_plugin(
     env: list[str] | None = None,
     mode: str = "service",
     plugin_id: str = "demo-ext",
+    runner_extra: dict | None = None,
 ):
     plugin = root / "extensions" / "demo"
     plugin.mkdir(parents=True, exist_ok=True)
@@ -55,6 +56,8 @@ def _write_plugin(
     }
     if mode == "tool":
         meta["usage"] = "plugin.py"
+    if runner_extra:
+        meta.update(runner_extra)
     (plugin / "runner.json").write_text(json.dumps(meta))
     (plugin / "plugin.py").write_text("print('demo')\n")
     return plugin
@@ -139,6 +142,7 @@ def test_update_preview_diff_history_retention_rollback_and_uninstall(tmp_path: 
         actions='[[actions]]\nid = "check_now"\nlabel = "Check mail now"\n',
         command=["python3", "run.py"],
         env=["NEW_TOKEN"],
+        runner_extra={"timeout": 30},
     )
     mkt.update_marketplace(store, "demo")
     preview = mkt.plugin_update_preview(store, "demo-ext")
@@ -160,6 +164,7 @@ def test_update_preview_diff_history_retention_rollback_and_uninstall(tmp_path: 
         "added": ["NEW_TOKEN"],
         "removed": ["OLD_TOKEN"],
     }
+    assert preview["runner"]["diff"]["other_changed"] == ["timeout"]
     # Preview is read-only.
     assert mkt.installed_plugins(store)[0]["version"] == "0.1.0"
     assert old_active_path in mkt.installed_plugins(store)[0]["path"]
@@ -258,7 +263,7 @@ def test_preview_warns_on_source_change_and_trust_downgrade(tmp_path: Path, monk
     assert upgraded["official"] is True and upgraded["trusted"] is False
 
 
-def test_corrupt_or_missing_snapshot_blocks_rollback_and_symlink_cleanup_is_safe(tmp_path: Path):
+def test_corrupt_missing_or_tampered_snapshot_blocks_rollback(tmp_path: Path):
     store = _store(tmp_path)
     source = tmp_path / "market"
     _write_plugin(source, version="0.1.0", manifest_extra='[scopes]\nsubmit = ["files"]\n')
@@ -270,8 +275,187 @@ def test_corrupt_or_missing_snapshot_blocks_rollback_and_symlink_cleanup_is_safe
     bundle = store.load()["plugins"]["demo-ext"]
     old = bundle["history"][0]
     old_path = store.home / old["path"]
+    # Tampered retained content must not be activated with old trust metadata.
+    old_script = old_path / "plugin.py"
+    old_script.write_text("print('tampered')\n")
+    with pytest.raises(RunnerError, match="integrity"):
+        mkt.rollback_plugin(store, "demo-ext")
+    assert store.load()["plugins"]["demo-ext"]["active"]["version"] == "0.2.0"
+    # A symlink inside a retained snapshot is also rejected by digest verification.
+    old_script.unlink()
+    old_script.symlink_to("/etc/hosts")
+    with pytest.raises(RunnerError, match="Symbolic link|Symbolic"):
+        mkt.rollback_plugin(store, "demo-ext")
     import shutil
 
     shutil.rmtree(old_path)
     with pytest.raises(RunnerError, match="missing"):
         mkt.rollback_plugin(store, "demo-ext")
+
+
+def test_reinstall_after_rollback_deduplicates_history(tmp_path: Path):
+    store = _store(tmp_path)
+    source = tmp_path / "market"
+    manifest = '[scopes]\nsubmit = ["files"]\n'
+    _write_plugin(source, version="0.1.0", manifest_extra=manifest)
+    mkt.add_marketplace(store, "demo", str(source))
+    mkt.install_plugin(store, "demo-ext", trust_external=True)
+    _write_plugin(source, version="0.2.0", manifest_extra=manifest)
+    mkt.update_marketplace(store, "demo")
+    mkt.install_plugin(store, "demo-ext", trust_external=True, upgrade=True)
+    mkt.finalize_plugin_activation(store, "demo-ext")
+    mkt.rollback_plugin(store, "demo-ext")
+    mkt.finalize_plugin_activation(store, "demo-ext")
+    # Go forward to the retained v0.2 snapshot again.
+    mkt.install_plugin(store, "demo-ext", trust_external=True, upgrade=True)
+    mkt.finalize_plugin_activation(store, "demo-ext")
+    bundle = store.load()["plugins"]["demo-ext"]
+    assert bundle["active"]["version"] == "0.2.0"
+    assert [item["version"] for item in bundle["history"]] == ["0.1.0"]
+    assert store.load()["plugins"]["demo-ext"]["history"][0]["path"] != bundle["active"]["path"]
+    mkt.rollback_plugin(store, "demo-ext")
+    assert store.load()["plugins"]["demo-ext"]["active"]["version"] == "0.1.0"
+
+
+def test_post_replace_state_save_failure_preserves_referenced_snapshot(
+    tmp_path: Path, monkeypatch
+):
+    store = _store(tmp_path)
+    source = tmp_path / "market"
+    manifest = '[scopes]\nsubmit = ["files"]\n'
+    _write_plugin(source, version="0.1.0", manifest_extra=manifest)
+    mkt.add_marketplace(store, "demo", str(source))
+    mkt.install_plugin(store, "demo-ext", trust_external=True)
+    _write_plugin(source, version="0.2.0", manifest_extra=manifest)
+    mkt.update_marketplace(store, "demo")
+    original_save = store._save_locked
+
+    def save_then_raise(state):
+        original_save(state)
+        raise OSError("directory fsync failed after replace")
+
+    monkeypatch.setattr(store, "_save_locked", save_then_raise)
+    with pytest.raises(OSError):
+        mkt.install_plugin(store, "demo-ext", trust_external=True, upgrade=True)
+    monkeypatch.setattr(store, "_save_locked", original_save)
+    bundle = store.load()["plugins"]["demo-ext"]
+    assert bundle["active"]["version"] == "0.2.0"
+    assert (store.home / bundle["active"]["path"]).is_dir()
+    assert bundle["history"][0]["version"] == "0.1.0"
+    assert (store.home / bundle["history"][0]["path"]).is_dir()
+
+
+def test_preview_restart_only_running_services_and_blocks_mode_change(tmp_path: Path):
+    from chavanni_runner import instances
+
+    store = _store(tmp_path)
+    source = tmp_path / "market"
+    manifest = '[scopes]\nsubmit = ["files"]\n'
+    _write_plugin(source, version="0.1.0", manifest_extra=manifest)
+    mkt.add_marketplace(store, "demo", str(source))
+    mkt.install_plugin(store, "demo-ext", trust_external=True)
+    instance = instances.add_instance(
+        store,
+        name="Stopped service",
+        plugin_id="demo-ext",
+        chavanni_url="http://127.0.0.1:8765",
+        extension_id="demo-ext",
+        token="chv_test_token",
+    )
+    _write_plugin(source, version="0.2.0", manifest_extra=manifest)
+    mkt.update_marketplace(store, "demo")
+    preview = mkt.plugin_update_preview(store, "demo-ext")
+    assert preview["restart_required"] is False
+    assert preview["affected_instances"] == []
+    # Changing service -> tool while an extension still uses the plugin is blocked.
+    _write_plugin(source, version="0.3.0", manifest_extra=manifest, mode="tool")
+    mkt.update_marketplace(store, "demo")
+    blocked = mkt.plugin_update_preview(store, "demo-ext")
+    assert blocked["mode_changed"] is True
+    assert blocked["blocked_reason"]
+    assert blocked["affected_instances"] == []
+    with pytest.raises(RunnerError, match="Cannot change plugin"):
+        mkt.install_plugin(store, "demo-ext", trust_external=True, upgrade=True)
+    instances.remove_instance(store, instance["id"])
+    tool = mkt.install_plugin(store, "demo-ext", trust_external=True, upgrade=True)
+    assert tool["mode"] == "tool"
+
+
+def test_legacy_record_source_backfill_detects_official_source_change(
+    tmp_path: Path, monkeypatch
+):
+    from chavanni_runner import config as runner_config
+    from chavanni_runner import store as store_module
+
+    store = _store(tmp_path)
+    source_a = tmp_path / "official-a"
+    _write_plugin(source_a, version="0.1.0")
+    monkeypatch.setenv(runner_config.ENV_OFFICIAL_MARKETPLACE_URL, str(source_a))
+    monkeypatch.setenv(runner_config.ENV_TRUST_OFFICIAL_MARKETPLACE, "1")
+    mkt.ensure_official_marketplace(store)
+    mkt.refresh_official_marketplace(store)
+    rec = mkt.install_plugin(store, "demo-ext")
+    state = store.load()
+    legacy_rec = dict(rec)
+    legacy_rec.pop("marketplace_source", None)
+    legacy = {
+        "schema": store_module.LEGACY_STATE_SCHEMA,
+        "official_marketplace": state["official_marketplace"],
+        "marketplaces": [],
+        "plugins": [legacy_rec],
+        "instances": [],
+    }
+    store.state_path.write_text(json.dumps(legacy))
+    source_b = tmp_path / "official-b"
+    _write_plugin(source_b, version="0.2.0")
+    monkeypatch.setenv(runner_config.ENV_OFFICIAL_MARKETPLACE_URL, str(source_b))
+    mkt.ensure_official_marketplace(store)
+    mkt.refresh_official_marketplace(store)
+    preview = mkt.plugin_update_preview(store, "demo-ext")
+    assert preview["current"]["marketplace_source"] == str(source_a)
+    assert preview["source_changed"] is True
+
+
+def test_preview_confirmation_binding_and_finalize_expected_identity(tmp_path: Path):
+    store = _store(tmp_path)
+    source = tmp_path / "market"
+    manifest = '[scopes]\nsubmit = ["files"]\n'
+    _write_plugin(source, version="0.1.0", manifest_extra=manifest)
+    mkt.add_marketplace(store, "demo", str(source))
+    mkt.install_plugin(store, "demo-ext", trust_external=True)
+    with pytest.raises(RunnerError, match="changed before it could be finalized"):
+        mkt.finalize_plugin_activation(store, "demo-ext", expected_digest="f" * 64)
+    assert store.load()["plugins"]["demo-ext"]["active"]["activation_status"] == "active"
+    _write_plugin(source, version="0.2.0", manifest_extra=manifest)
+    mkt.update_marketplace(store, "demo")
+    preview = mkt.plugin_update_preview(store, "demo-ext")
+    target = preview["target"]
+    _write_plugin(source, version="0.3.0", manifest_extra=manifest)
+    mkt.update_marketplace(store, "demo")
+    with pytest.raises(RunnerError, match="changed since the preview"):
+        mkt.install_plugin(
+            store,
+            "demo-ext",
+            trust_external=True,
+            upgrade=True,
+            expected_digest=target["digest"],
+            expected_marketplace=target["marketplace"],
+            expected_source=target["marketplace_source"],
+            expected_official=target["official"],
+            expected_trusted=target["trusted"],
+        )
+    assert store.load()["plugins"]["demo-ext"]["active"]["version"] == "0.1.0"
+    fresh = mkt.plugin_update_preview(store, "demo-ext")
+    fresh_target = fresh["target"]
+    upgraded = mkt.install_plugin(
+        store,
+        "demo-ext",
+        trust_external=True,
+        upgrade=True,
+        expected_digest=fresh_target["digest"],
+        expected_marketplace=fresh_target["marketplace"],
+        expected_source=fresh_target["marketplace_source"],
+        expected_official=fresh_target["official"],
+        expected_trusted=fresh_target["trusted"],
+    )
+    assert upgraded["version"] == "0.3.0"

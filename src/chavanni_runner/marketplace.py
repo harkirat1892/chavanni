@@ -559,6 +559,24 @@ def list_marketplaces(store: RunnerStore) -> list[dict[str, Any]]:
         return out
 
 
+def _installed_matches_target(
+    existing: dict[str, Any] | None, target: dict[str, Any]
+) -> bool:
+    if not existing:
+        return False
+    old_source = str(existing.get("marketplace_source") or "")
+    new_source = str(target.get("marketplace_source") or "")
+    source_same = not old_source or old_source == new_source
+    return bool(
+        str(existing.get("version")) == str(target.get("version"))
+        and str(existing.get("digest")) == str(target.get("digest"))
+        and existing.get("marketplace") == target.get("marketplace")
+        and bool(existing.get("official")) == bool(target.get("official"))
+        and bool(existing.get("trusted")) == bool(target.get("trusted"))
+        and source_same
+    )
+
+
 def _all_plugins_locked(store: RunnerStore, state: dict[str, Any]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     seen: dict[str, str] = {}
@@ -580,13 +598,14 @@ def _all_plugins_locked(store: RunnerStore, state: dict[str, Any]) -> list[dict[
                 )
             seen[pid] = mname
             inst = installed.get(pid)
-            item = {
+            target = {
                 "id": pid,
                 "name": plugin["name"],
                 "version": plugin["version"],
                 "description": plugin["description"],
                 "marketplace": mname,
                 "marketplace_title": market["title"],
+                "marketplace_source": str(market.get("source") or ""),
                 "mode": plugin["mode"],
                 "command": plugin["command"],
                 "env": plugin["env"],
@@ -595,22 +614,12 @@ def _all_plugins_locked(store: RunnerStore, state: dict[str, Any]) -> list[dict[
                 "digest": plugin["digest"],
                 "official": bool(market.get("official")),
                 "trusted": bool(market.get("trusted")),
-                "installed": bool(
-                    inst
-                    and inst.get("marketplace") == mname
-                    and str(inst.get("version")) == plugin["version"]
-                    and str(inst.get("digest")) == plugin["digest"]
-                ),
-                "installed_version": inst.get("version") if inst else None,
-                "upgrade_available": bool(
-                    inst
-                    and (
-                        str(inst.get("version")) != plugin["version"]
-                        or str(inst.get("digest")) != plugin["digest"]
-                    )
-                ),
             }
-            entries.append(item)
+            installed_match = _installed_matches_target(inst, target)
+            target["installed"] = installed_match
+            target["installed_version"] = inst.get("version") if inst else None
+            target["upgrade_available"] = bool(inst and not installed_match)
+            entries.append(target)
     return entries
 
 
@@ -1580,7 +1589,7 @@ def plugin_update_preview(
     """Return a read-only preview of installing or upgrading a plugin snapshot."""
     with store._file_lock():
         state = store._load_locked()
-        target = _find_plugin_source(store, state, plugin_id, marketplace)
+        latest = _find_plugin_source(store, state, plugin_id, marketplace)
         bundle = state.get("plugins", {}).get(plugin_id)
         existing = (
             bundle.get("active")
@@ -1591,7 +1600,6 @@ def plugin_update_preview(
         old_runner: dict[str, Any] | None = None
         if existing is not None:
             old_manifest, old_runner = _snapshot_manifest_meta(store, existing)
-        latest = target
         new_manifest = _parse_manifest(
             str(latest.get("manifest_toml") or ""), label=f"Plugin '{plugin_id}'"
         )
@@ -1625,7 +1633,26 @@ def plugin_update_preview(
             if isinstance(i, dict) and i.get("plugin_id") == plugin_id
         ]
         target_mode = str(latest.get("mode") or "")
-        affected = [str(i.get("id")) for i in instances] if target_mode == "service" else []
+        old_mode = str(existing.get("mode") or "") if existing else ""
+        mode_changed = bool(existing and old_mode != target_mode)
+        mode_change_blocked = bool(mode_changed and instances)
+        blocked_reason = (
+            f"Plugin mode cannot change from {old_mode} to {target_mode} while "
+            "extensions use it. Remove those extensions first."
+            if mode_change_blocked
+            else None
+        )
+        affected = (
+            [
+                str(i.get("id"))
+                for i in instances
+                if target_mode == "service"
+                and old_mode == "service"
+                and str(i.get("desired_state") or "stopped") == "running"
+            ]
+            if not mode_change_blocked
+            else []
+        )
         old_source = str(existing.get("marketplace_source") or "") if existing else ""
         new_source = str(latest.get("marketplace_source") or "")
         old_trusted = bool(existing.get("trusted")) if existing else False
@@ -1646,16 +1673,7 @@ def plugin_update_preview(
                 or str(existing.get("digest")) != str(latest.get("digest"))
             )
         )
-        source_same = existing is None or not old_source or old_source == new_source
-        installed_matches = bool(
-            existing
-            and str(existing.get("version")) == str(latest.get("version"))
-            and str(existing.get("digest")) == str(latest.get("digest"))
-            and existing.get("marketplace") == latest.get("marketplace")
-            and bool(existing.get("official")) == new_official
-            and bool(existing.get("trusted")) == new_trusted
-            and source_same
-        )
+        installed_matches = _installed_matches_target(existing, latest)
         return {
             "plugin_id": plugin_id,
             "current": (
@@ -1666,7 +1684,7 @@ def plugin_update_preview(
                     "marketplace_source": old_source,
                     "official": old_official,
                     "trusted": old_trusted,
-                    "mode": existing.get("mode"),
+                    "mode": old_mode,
                 }
                 if existing
                 else None
@@ -1687,9 +1705,12 @@ def plugin_update_preview(
             "source_changed": source_changed,
             "trust_changed": bool(existing and old_trusted != new_trusted),
             "trust_downgrade": bool(
-                existing and ((old_trusted and not new_trusted) or (old_official and not new_official))
+                existing
+                and ((old_trusted and not new_trusted) or (old_official and not new_official))
             ),
             "trust_required": not new_trusted,
+            "mode_changed": mode_changed,
+            "blocked_reason": blocked_reason,
             "manifest": {
                 "changed": manifest_changed,
                 "version_only": bool(
@@ -1706,7 +1727,6 @@ def plugin_update_preview(
             "restart_required": bool(affected),
             "affected_instances": affected,
         }
-
 
 
 def _new_plugin_record(plugin: dict[str, Any], rel: str, digest: str) -> dict[str, Any]:
@@ -1733,17 +1753,57 @@ def _new_plugin_record(plugin: dict[str, Any], rel: str, digest: str) -> dict[st
     }
 
 
-def install_plugin(
+def _validate_expected_target(
+    plugin: dict[str, Any],
+    *,
+    expected_digest: str | None,
+    expected_marketplace: str | None,
+    expected_source: str | None,
+    expected_official: bool | None,
+    expected_trusted: bool | None,
+) -> None:
+    checks = (
+        expected_digest is not None
+        and str(plugin.get("digest") or "") != expected_digest,
+        expected_marketplace is not None
+        and str(plugin.get("marketplace") or "") != expected_marketplace,
+        expected_source is not None
+        and str(plugin.get("marketplace_source") or "") != expected_source,
+        expected_official is not None
+        and bool(plugin.get("official")) != expected_official,
+        expected_trusted is not None
+        and bool(plugin.get("trusted")) != expected_trusted,
+    )
+    if any(checks):
+        raise RunnerError(
+            "The plugin update changed since the preview. Review the update preview again."
+        )
+
+
+def install_plugin_with_result(
     store: RunnerStore,
     plugin_id: str,
     *,
     marketplace: str | None = None,
     trust_external: bool = False,
     upgrade: bool = False,
-) -> dict[str, Any]:
+    expected_digest: str | None = None,
+    expected_marketplace: str | None = None,
+    expected_source: str | None = None,
+    expected_official: bool | None = None,
+    expected_trusted: bool | None = None,
+) -> tuple[dict[str, Any], bool]:
     with store._file_lock():
         state = store._load_locked()
         plugin = _find_plugin_source(store, state, plugin_id, marketplace)
+        _validate_expected_target(
+            plugin,
+            expected_digest=expected_digest,
+            expected_marketplace=expected_marketplace,
+            expected_source=expected_source,
+            expected_official=expected_official,
+            expected_trusted=expected_trusted,
+        )
         if not plugin["trusted"] and not trust_external:
             raise RunnerError(
                 f"Plugin '{plugin_id}' comes from untrusted marketplace '{plugin['marketplace']}' "
@@ -1755,21 +1815,18 @@ def install_plugin(
             if isinstance(bundle, dict) and isinstance(bundle.get("active"), dict)
             else None
         )
-        old_source = str(existing.get("marketplace_source") or "") if existing else ""
-        source_same = existing is None or not old_source or old_source == str(
-            plugin.get("marketplace_source") or ""
-        )
-        installed_matches = bool(
-            existing
-            and str(existing.get("version")) == str(plugin["version"])
-            and str(existing.get("digest")) == str(plugin["digest"])
-            and existing.get("marketplace") == plugin["marketplace"]
-            and bool(existing.get("official")) == bool(plugin["official"])
-            and bool(existing.get("trusted")) == bool(plugin["trusted"])
-            and source_same
-        )
-        if existing and installed_matches:
-            return existing
+        instances = [
+            i
+            for i in state.get("instances", [])
+            if isinstance(i, dict) and i.get("plugin_id") == plugin_id
+        ]
+        if existing and str(existing.get("mode")) != str(plugin["mode"]) and instances:
+            raise RunnerError(
+                f"Cannot change plugin '{plugin_id}' mode from {existing.get('mode')} "
+                f"to {plugin['mode']} while extensions use it. Remove those extensions first."
+            )
+        if existing and _installed_matches_target(existing, plugin):
+            return dict(existing), False
         if existing and not upgrade:
             raise RunnerError(
                 f"Plugin '{plugin_id}' is already installed at version {existing.get('version')}; "
@@ -1817,8 +1874,21 @@ def install_plugin(
             record = _new_plugin_record(plugin, rel, copied["digest"])
             if existing is None:
                 record["activation_status"] = "active"
-            history = list(bundle.get("history", [])) if isinstance(bundle, dict) else []
+            history = (
+                [dict(x) for x in bundle.get("history", []) if isinstance(x, dict)]
+                if isinstance(bundle, dict)
+                else []
+            )
+            history = [
+                entry for entry in history if str(entry.get("path") or "") != rel
+            ]
             if existing and str(existing.get("path") or "") != rel:
+                old_path = str(existing.get("path") or "")
+                history = [
+                    entry
+                    for entry in history
+                    if str(entry.get("path") or "") != old_path
+                ]
                 history.append(dict(existing))
             state.setdefault("plugins", {})[plugin_id] = {
                 "active": record,
@@ -1827,23 +1897,75 @@ def install_plugin(
             try:
                 store._save_locked(state)
             except BaseException:
-                # State still points at the old bundle; remove the new orphan only.
-                if created_final and final.is_dir() and not final.is_symlink():
-                    shutil.rmtree(final, ignore_errors=True)
-                if created_final:
+                # _atomic_write may raise after os.replace committed the new state.
+                # Inspect persisted state and preserve the snapshot whenever reference is uncertain.
+                persisted_refs_rel = True
+                try:
+                    persisted = store._load_locked()
+                    persisted_bundle = persisted.get("plugins", {}).get(plugin_id)
+                    if isinstance(persisted_bundle, dict):
+                        refs = [
+                            str(entry.get("path") or "")
+                            for entry in [
+                                persisted_bundle.get("active"),
+                                *persisted_bundle.get("history", []),
+                            ]
+                            if isinstance(entry, dict)
+                        ]
+                        persisted_refs_rel = rel in refs
+                    else:
+                        persisted_refs_rel = False
+                except Exception:  # noqa: BLE001
+                    persisted_refs_rel = True
+                if created_final and not persisted_refs_rel:
+                    if final.is_dir() and not final.is_symlink():
+                        shutil.rmtree(final, ignore_errors=True)
                     try:
                         final.parent.rmdir()
                     except OSError:
                         pass
                 raise
-            return record
+            return record, True
         finally:
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
 
 
+def install_plugin(
+    store: RunnerStore,
+    plugin_id: str,
+    *,
+    marketplace: str | None = None,
+    trust_external: bool = False,
+    upgrade: bool = False,
+    expected_digest: str | None = None,
+    expected_marketplace: str | None = None,
+    expected_source: str | None = None,
+    expected_official: bool | None = None,
+    expected_trusted: bool | None = None,
+) -> dict[str, Any]:
+    record, _ = install_plugin_with_result(
+        store,
+        plugin_id,
+        marketplace=marketplace,
+        trust_external=trust_external,
+        upgrade=upgrade,
+        expected_digest=expected_digest,
+        expected_marketplace=expected_marketplace,
+        expected_source=expected_source,
+        expected_official=expected_official,
+        expected_trusted=expected_trusted,
+    )
+    return record
+
+
 def finalize_plugin_activation(
-    store: RunnerStore, plugin_id: str, *, error: str | None = None
+    store: RunnerStore,
+    plugin_id: str,
+    *,
+    error: str | None = None,
+    expected_digest: str | None = None,
+    expected_path: str | None = None,
 ) -> dict[str, Any]:
     """Mark an update/rollback activation result and prune old snapshots on success."""
     with store._file_lock():
@@ -1852,6 +1974,16 @@ def finalize_plugin_activation(
         if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
             raise RunnerError(f"Plugin '{plugin_id}' is not installed.")
         active = dict(bundle["active"])
+        if expected_digest is not None and (
+            str(active.get("digest") or "") != expected_digest
+            or (
+                expected_path is not None
+                and str(active.get("path") or "") != expected_path
+            )
+        ):
+            raise RunnerError(
+                "Plugin activation changed before it could be finalized; retry the update."
+            )
         history = list(bundle.get("history", []))
         if error:
             active["activation_status"] = "failed"
@@ -1913,24 +2045,45 @@ def rollback_plugin(
             ]
             if not matches and len(wanted) >= 7:
                 matches = [
-                    rec for rec in history if str(rec.get("digest") or "").startswith(wanted)
+                    rec
+                    for rec in history
+                    if str(rec.get("digest") or "").startswith(wanted)
                 ]
             if not matches:
                 raise RunnerError(
                     f"No previous snapshot of '{plugin_id}' matches '{wanted}'."
                 )
-            if len(matches) > 1:
+            unique = {
+                (str(rec.get("digest") or ""), str(rec.get("path") or "")): rec
+                for rec in matches
+            }
+            if len(unique) > 1:
                 raise RunnerError(
                     f"Several previous snapshots of '{plugin_id}' match '{wanted}'; pass a digest."
                 )
-            target = matches[0]
+            target = next(iter(unique.values()))
         if str(target.get("digest")) == str(active.get("digest")) and str(
             target.get("path")
         ) == str(active.get("path")):
             raise RunnerError("That snapshot is already active.")
-        _plugin_record_path(store, target)
-        remaining = [rec for rec in history if rec is not target]
-        if str(active.get("path") or "") != str(target.get("path") or ""):
+        target_path = _plugin_record_path(store, target)
+        if _plugin_digest(target_path) != str(target.get("digest") or ""):
+            raise RunnerError(
+                "Retained plugin snapshot failed its integrity check; refusing rollback."
+            )
+        target_rel = str(target.get("path") or "")
+        remaining = []
+        seen_paths = {target_rel}
+        for rec in history:
+            if rec is target:
+                continue
+            rel = str(rec.get("path") or "")
+            if rel in seen_paths:
+                continue
+            seen_paths.add(rel)
+            remaining.append(rec)
+        active_rel = str(active.get("path") or "")
+        if active_rel not in seen_paths:
             remaining.append(dict(active))
         new_active = dict(target)
         new_active["activated_at"] = _utc()

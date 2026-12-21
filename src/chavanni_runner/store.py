@@ -193,6 +193,22 @@ class RunnerStore:
                 ]
                 bundles[pid] = {"active": active, "history": history}
         state["plugins"] = bundles
+        # Backfill source identity for records written before marketplace_source existed.
+        sources = {
+            str(rec.get("name")): str(rec.get("source") or "")
+            for rec in state["marketplaces"]
+            if isinstance(rec, dict)
+        }
+        official = state.get("official_marketplace")
+        if isinstance(official, dict) and official.get("source"):
+            sources[OFFICIAL_MARKETPLACE_NAME] = str(official["source"])
+        for bundle in state["plugins"].values():
+            for entry in [bundle["active"], *bundle["history"]]:
+                if entry.get("marketplace_source"):
+                    continue
+                source = sources.get(str(entry.get("marketplace") or ""))
+                if source:
+                    entry["marketplace_source"] = source
         for rec in state["instances"]:
             if not isinstance(rec.get("id"), str) or not isinstance(rec.get("plugin_id"), str):
                 raise RunnerError("Runner state has a malformed instance record.")

@@ -91,17 +91,10 @@ def _clean_workdir(value: object) -> str | None:
 
 
 def _installed_record(store: RunnerStore, state: dict[str, Any], plugin_id: str) -> dict[str, Any]:
-    rec = next(
-        (
-            p
-            for p in state.get("plugins", [])
-            if isinstance(p, dict) and p.get("id") == plugin_id
-        ),
-        None,
-    )
-    if rec is None:
+    bundle = state.get("plugins", {}).get(plugin_id)
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("active"), dict):
         raise RunnerError(f"Plugin '{plugin_id}' is not installed. Install it first.")
-    return rec
+    return bundle["active"]
 
 
 def _declared_env(plugin_record: Mapping[str, Any]) -> list[str]:
