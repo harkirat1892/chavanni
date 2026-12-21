@@ -304,6 +304,10 @@ LEFT_OUT_TABLES: dict[str, str] = {
     "extension_tokens": (
         "Extension Bearer tokens are connection state; the encrypted full backup includes them."
     ),
+    "extension_manifest_history": (
+        "Archived previous extension manifests are connection history; the encrypted full backup "
+        "includes them."
+    ),
     "ext_staged_files": (
         "Staged submission bytes live under <data>/staging for pending items; a restore or backup "
         "that lacks them shows the item as needing recovery, and re-delivery revives it."
