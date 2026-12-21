@@ -33,15 +33,19 @@ dev = [
 
 [project.scripts]
 chavanni = "chavanni.cli.main:main"
+chavanni-runner = "chavanni_runner.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/chavanni"]
+packages = ["src/chavanni", "src/chavanni_runner"]
 artifacts = ["src/chavanni/web/static/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
-markers = ["speed: measures processor time; scripts/pytest.sh runs these alone"]
+markers = [
+    "speed: measures processor time; scripts/pytest.sh runs these alone",
+    "runner_http: local loopback HTTP tests for the optional runner daemon",
+]
 
 [tool.ruff]
 target-version = "py312"

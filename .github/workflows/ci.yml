@@ -68,6 +68,17 @@ jobs:
         env:
           TZ: UTC
 
+      - name: Runner image smoke
+        run: |
+          docker build -f Dockerfile.runner -t chavanni-runner:ci .
+          docker run --rm chavanni-runner:ci chavanni-runner --help
+          docker run --rm --entrypoint git chavanni-runner:ci --version
+
+      - name: Cross-repo runner official marketplace smoke
+        run: |
+          git clone --depth 1 https://github.com/shantanugoel/chavanni-extensions.git "$RUNNER_TEMP/extensions-repo"
+          CHAVANNI_EXTENSIONS_DIR="$RUNNER_TEMP/extensions-repo" uv run pytest -q tests/test_runner_official_marketplace.py
+
   fresh-install:
     name: Fresh clone (${{ matrix.install }})
     runs-on: ubuntu-latest

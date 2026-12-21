@@ -63,8 +63,10 @@ class NextMigration:
 
 
 @pytest.fixture(autouse=True)
-def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_real_network(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     """Tests never reach the network: only an explicit MockTransport may answer a request."""
+    if request.node.get_closest_marker("runner_http"):
+        return
     import httpx
 
     def _blocked(self, request):  # noqa: ANN001, ANN002
