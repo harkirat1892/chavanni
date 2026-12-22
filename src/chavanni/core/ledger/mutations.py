@@ -28,6 +28,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.isin_history import instrument_group_ids
+from chavanni.core.ledger.loans import LOAN_KIND, validate_loan_event
 from chavanni.core.ledger.models import ZERO
 from chavanni.core.ledger.quality import (
     ACQUIRED_KNOWN_KEY,
@@ -71,6 +72,11 @@ ALLOWED_EDIT_EVENT_TYPES = frozenset(
         "RSU_VEST",
         "SEGREGATION",
         "VALUATION",
+        "LOAN_DISBURSAL",
+        "LOAN_PAYMENT",
+        "LOAN_PREPAYMENT",
+        "LOAN_INTEREST",
+        "LOAN_CHARGE",
     }
 )
 
@@ -1180,8 +1186,8 @@ def edit_event(
     if ev_type not in ALLOWED_EDIT_EVENT_TYPES:
         raise ValueError(f"Unsupported event_type '{event_type}'.")
     edit_instrument_kind = str(row["instrument_kind"] or "").lower()
-    if ev_type == "VALUATION" and edit_instrument_kind not in ("epf", "ppf", "custom"):
-        raise ValueError("VALUATION is only for EPF, PPF and custom assets.")
+    if ev_type == "VALUATION" and edit_instrument_kind not in ("epf", "ppf", "custom", LOAN_KIND):
+        raise ValueError("VALUATION is only for EPF, PPF, custom assets, and loans.")
     if edit_instrument_kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
         raise ValueError(
             "EPF and PPF accounts don't support transfers. Enter a WITHDRAWAL or an "
@@ -1305,6 +1311,10 @@ def edit_event(
     try:
         if instrument_kind == FIXED_DEPOSIT_KIND:
             validate_fixed_deposit_event(
+                ev_type, amount=amt_d, fees=fees_d, quantity=qty_d, price=px_d
+            )
+        elif instrument_kind == LOAN_KIND:
+            validate_loan_event(
                 ev_type, amount=amt_d, fees=fees_d, quantity=qty_d, price=px_d
             )
         elif ev_type in _BUY_SELL_EVENT_TYPES:
