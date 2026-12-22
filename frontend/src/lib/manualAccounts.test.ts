@@ -77,4 +77,88 @@ describe("event types offered in the manual entry form", () => {
     expect(eventTypeForKind("custom", "VALUATION")).toBe("VALUATION");
     expect(eventTypeForKind("custom", "DIVIDEND")).toBe("DIVIDEND");
   });
+
+  it("offers exact edit event types per kind and preserves the current type", () => {
+    expect(editEventTypesForKind("equity", "BUY")).toEqual([
+      "BUY",
+      "SELL",
+      "OPENING_LOT",
+      "DIVIDEND",
+      "TRANSFER_IN",
+      "TRANSFER_OUT",
+      "DIVIDEND_REINVEST",
+      "RSU_VEST",
+      "SWITCH_IN_MERGER",
+      "SEGREGATION",
+    ]);
+    expect(editEventTypesForKind("etf", "BUY")).toEqual([
+      "BUY",
+      "SELL",
+      "OPENING_LOT",
+      "DIVIDEND",
+      "TRANSFER_IN",
+      "TRANSFER_OUT",
+      "DIVIDEND_REINVEST",
+      "SWITCH_IN_MERGER",
+    ]);
+    expect(editEventTypesForKind("mutual_fund", "BUY")).toEqual([
+      "BUY",
+      "SELL",
+      "OPENING_LOT",
+      "DIVIDEND",
+      "TRANSFER_IN",
+      "TRANSFER_OUT",
+      "DIVIDEND_REINVEST",
+      "SWITCH_IN",
+      "SWITCH_IN_MERGER",
+      "SWITCH_OUT",
+      "REDEMPTION",
+      "SEGREGATION",
+    ]);
+    expect(editEventTypesForKind("sgb", "SGB_ISSUE")).toEqual([
+      "SGB_ISSUE",
+      "BUY",
+      "SELL",
+      "OPENING_LOT",
+      "INTEREST",
+      "TRANSFER_IN",
+      "TRANSFER_OUT",
+      "REDEMPTION",
+    ]);
+    expect(editEventTypesForKind("epf", "CONTRIBUTION")).toEqual([
+      "CONTRIBUTION",
+      "INTEREST",
+      "VALUATION",
+      "OPENING_LOT",
+      "WITHDRAWAL",
+    ]);
+    expect(editEventTypesForKind("ppf", "CONTRIBUTION")).toEqual([
+      "CONTRIBUTION",
+      "INTEREST",
+      "VALUATION",
+      "OPENING_LOT",
+      "WITHDRAWAL",
+    ]);
+    expect(editEventTypesForKind("fixed_deposit", "CONTRIBUTION")).toEqual([
+      "CONTRIBUTION",
+      "INTEREST",
+      "WITHDRAWAL",
+    ]);
+    // Fixed deposit still keeps an unusual existing event type visible in the dropdown.
+    expect(editEventTypesForKind("fixed_deposit", "OPENING_LOT")).toEqual([
+      "CONTRIBUTION",
+      "INTEREST",
+      "WITHDRAWAL",
+      "OPENING_LOT",
+    ]);
+    expect(editEventTypesForKind("custom", "BUY")).toEqual([
+      "BUY",
+      "SELL",
+      "OPENING_LOT",
+      "DIVIDEND",
+      "VALUATION",
+    ]);
+    expect(editEventTypesForKind("nps", "BUY")).toEqual(["BUY"]);
+    expect(editEventTypesForKind("nps", "TRANSFER_IN")).toEqual(["BUY", "TRANSFER_IN"]);
+  });
 });

@@ -4,6 +4,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../api/schema";
 import type { Shortfall } from "../lib/api";
 import { eventFormValues, eventEditHint, type EventFormValues } from "../lib/eventEdit";
+import { manualFieldPlan } from "../lib/manualEntry";
 import { eventTypePillClass } from "../lib/overview";
 import { showsEventAmount } from "../lib/holdingsPanel";
 import { QualityBadge } from "../components/common/QualityBadge";
@@ -39,6 +40,7 @@ export function useHoldingsEvents({
     fees: "0",
     employee_amount: "",
     employer_amount: "",
+    voluntary_amount: "",
     taxable_corpus: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
@@ -192,24 +194,32 @@ export function useHoldingsEvents({
         id: "quantity",
         accessorFn: (r) => Number(r.quantity),
         header: "Units",
-        cell: ({ row }) => row.original.instrument_kind === "fixed_deposit" ? "—" : (
-          <span className="inline-flex flex-col items-end">
-            <span>{Number(row.original.quantity).toFixed(4)}</span>
-            {row.original.statement_note && (
-              <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
-                {row.original.statement_note}
-              </span>
-            )}
-          </span>
-        ),
+        cell: ({ row }) =>
+          !manualFieldPlan(row.original.instrument_kind ?? "", row.original.event_type)
+            .showQuantity ? (
+            "—"
+          ) : (
+            <span className="inline-flex flex-col items-end">
+              <span>{Number(row.original.quantity).toFixed(4)}</span>
+              {row.original.statement_note && (
+                <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
+                  {row.original.statement_note}
+                </span>
+              )}
+            </span>
+          ),
       },
       {
         id: "price",
         accessorFn: (r) => Number(r.price),
         header: "Price",
-        cell: ({ row }) => row.original.instrument_kind === "fixed_deposit" ? "—" : (
-          <Money value={row.original.price} privacy={privacy} decimals={2} />
-        ),
+        cell: ({ row }) =>
+          !manualFieldPlan(row.original.instrument_kind ?? "", row.original.event_type)
+            .showPrice ? (
+            "—"
+          ) : (
+            <Money value={row.original.price} privacy={privacy} decimals={2} />
+          ),
       },
       {
         id: "amount",

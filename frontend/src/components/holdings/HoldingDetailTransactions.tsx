@@ -4,6 +4,7 @@ import type { components } from "../../api/schema";
 import { ApiError, type Shortfall } from "../../lib/api";
 import { eventFormValues, type EventEditPayload, type EventFormValues } from "../../lib/eventEdit";
 import { needsCostOrDate, showsEventAmount } from "../../lib/holdingsPanel";
+import { manualFieldPlan } from "../../lib/manualEntry";
 import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Money } from "../money/Money";
@@ -146,7 +147,7 @@ export const HoldingDetailTransactions: React.FC<{
                         <td className="num whitespace-nowrap">
                           <span className="inline-flex flex-col items-end">
                             <span>
-                              {detail.holding.kind === "fixed_deposit"
+                              {!manualFieldPlan(detail.holding.kind, ev.event_type).showQuantity
                                 ? "—"
                                 : Number.isFinite(Number(ev.quantity))
                                   ? Number(ev.quantity).toFixed(3)

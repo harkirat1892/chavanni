@@ -30,29 +30,43 @@ describe("manualEntry field rules", () => {
       mode: "amount",
       showQuantity: false,
       showPrice: false,
+      showFees: false,
       amountLabel: "Contribution amount (₹)",
       amountRequired: true,
     });
     expect(manualFieldPlan("epf", "OPENING_LOT")).toMatchObject({
       mode: "amount",
+      showQuantity: false,
+      showPrice: false,
+      showFees: false,
       amountLabel: "Opening balance (₹)",
     });
     expect(manualFieldPlan("ppf", "VALUATION")).toMatchObject({
       mode: "amount",
+      showQuantity: false,
+      showPrice: false,
+      showFees: false,
       amountLabel: "Current value / balance (₹)",
     });
     expect(manualFieldPlan("fixed_deposit", "INTEREST")).toMatchObject({
       mode: "amount",
       showQuantity: false,
       showPrice: false,
+      showFees: false,
       amountLabel: "Interest credited to the deposit (₹)",
     });
     expect(manualFieldPlan("sgb", "INTEREST")).toMatchObject({
       mode: "amount",
+      showQuantity: false,
+      showPrice: false,
+      showFees: false,
       amountLabel: "Interest amount (₹)",
     });
     expect(manualFieldPlan("equity", "DIVIDEND")).toMatchObject({
       mode: "amount",
+      showQuantity: false,
+      showPrice: false,
+      showFees: false,
       amountLabel: "Dividend amount (₹)",
     });
   });
@@ -62,6 +76,7 @@ describe("manualEntry field rules", () => {
       mode: "custom_valuation",
       showQuantity: true,
       showPrice: false,
+      showFees: false,
       quantityLabel: "Units",
       amountLabel: "Stated value (₹)",
       amountRequired: true,
@@ -75,12 +90,16 @@ describe("manualEntry field rules", () => {
       mode: "units",
       showQuantity: true,
       showPrice: true,
+      showFees: true,
       amountRequired: true,
       showComputedTotal: false,
     });
     const equityBuy = manualFieldPlan("equity", "BUY");
     expect(equityBuy).toMatchObject({
       mode: "units",
+      showQuantity: true,
+      showPrice: true,
+      showFees: true,
       amountRequired: false,
       showComputedTotal: true,
     });

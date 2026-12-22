@@ -15,7 +15,11 @@ from typing import Any
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
-from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND, validate_fixed_deposit_event
+from chavanni.core.ledger.cash import (
+    CASH_LEDGER_KINDS,
+    FIXED_DEPOSIT_KIND,
+    validate_fixed_deposit_event,
+)
 from chavanni.core.ledger.engine import ACQUISITION_EVENTS as ACQUISITION_EVENT_TYPES
 from chavanni.core.ledger.engine import DISPOSAL_EVENTS as DISPOSAL_EVENT_TYPES
 from chavanni.core.ledger.engine import (
@@ -72,6 +76,73 @@ ALLOWED_EDIT_EVENT_TYPES = frozenset(
         "VALUATION",
     }
 )
+
+# Per-kind event types allowed when changing an event's type in edit_event (matches the frontend
+# editEventTypesForKind table and manual-create restrictions).
+ALLOWED_EDIT_EVENT_TYPES_BY_KIND: dict[str, frozenset[str]] = {
+    "equity": frozenset(
+        {
+            "BUY",
+            "SELL",
+            "OPENING_LOT",
+            "DIVIDEND",
+            "DIVIDEND_REINVEST",
+            "RSU_VEST",
+            "SWITCH_IN_MERGER",
+            "SEGREGATION",
+            "TRANSFER_IN",
+            "TRANSFER_OUT",
+        }
+    ),
+    "etf": frozenset(
+        {
+            "BUY",
+            "SELL",
+            "OPENING_LOT",
+            "DIVIDEND",
+            "DIVIDEND_REINVEST",
+            "SWITCH_IN_MERGER",
+            "TRANSFER_IN",
+            "TRANSFER_OUT",
+        }
+    ),
+    "mutual_fund": frozenset(
+        {
+            "BUY",
+            "SELL",
+            "OPENING_LOT",
+            "DIVIDEND",
+            "DIVIDEND_REINVEST",
+            "SWITCH_IN",
+            "SWITCH_IN_MERGER",
+            "SWITCH_OUT",
+            "REDEMPTION",
+            "SEGREGATION",
+            "TRANSFER_IN",
+            "TRANSFER_OUT",
+        }
+    ),
+    "sgb": frozenset(
+        {
+            "SGB_ISSUE",
+            "BUY",
+            "SELL",
+            "OPENING_LOT",
+            "INTEREST",
+            "REDEMPTION",
+            "TRANSFER_IN",
+            "TRANSFER_OUT",
+        }
+    ),
+    "epf": frozenset({"CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT", "WITHDRAWAL"}),
+    "ppf": frozenset({"CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT", "WITHDRAWAL"}),
+    "fixed_deposit": frozenset({"CONTRIBUTION", "INTEREST", "WITHDRAWAL"}),
+    "custom": frozenset({"BUY", "SELL", "OPENING_LOT", "DIVIDEND", "VALUATION"}),
+    "nps": frozenset({"BUY"}),
+}
+
+# Events whose stored value is purely an amount (never derive a synthetic price = amount / qty).
+_AMOUNT_ONLY_EVENT_TYPES = frozenset({"DIVIDEND", "INTEREST"})
 
 
 def _append_user_reversal(
@@ -1141,7 +1212,23 @@ def edit_event(
             "EPF and PPF accounts don't support dividends. Enter INTEREST or a "
             "CONTRIBUTION instead."
         )
+    if edit_instrument_kind == "nps" and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"):
+        raise ValueError(f"{ev_type} is not supported for NPS; NPS tax isn't supported yet.")
     type_changed = ev_type != stored_event_type
+    if edit_instrument_kind == "nps" and type_changed and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
+        raise ValueError(
+            "NPS TRANSFER_IN/TRANSFER_OUT is a scheme change with two legs. "
+            "Enter it as a scheme change in Holdings -> NPS (or POST /api/nps/scheme-changes)."
+        )
+    if (
+        type_changed
+        and edit_instrument_kind in ALLOWED_EDIT_EVENT_TYPES_BY_KIND
+        and ev_type not in ALLOWED_EDIT_EVENT_TYPES_BY_KIND[edit_instrument_kind]
+        and not (edit_instrument_kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"))
+        and edit_instrument_kind != FIXED_DEPOSIT_KIND
+    ):
+        kind_label = edit_instrument_kind.replace("_", " ")
+        raise ValueError(f"{ev_type} is not supported for {kind_label} holdings.")
 
     if trade_date is not None:
         trade_d = parse_event_date(trade_date)
@@ -1251,11 +1338,18 @@ def edit_event(
 
     price_derived = False
     amount_derived = False
+    is_amount_only = (
+        instrument_kind in CASH_LEDGER_KINDS or ev_type in _AMOUNT_ONLY_EVENT_TYPES
+    )
     try:
         if instrument_kind == FIXED_DEPOSIT_KIND:
             validate_fixed_deposit_event(
                 ev_type, amount=amt_d, fees=fees_d, quantity=qty_d, price=px_d
             )
+        elif is_amount_only:
+            # Balance assets (EPF/PPF) and cash-income events (DIVIDEND/INTEREST) are amount-only:
+            # never derive a synthetic price = amount / quantity when the amount changes.
+            pass
         elif ev_type in _BUY_SELL_EVENT_TYPES:
             if px_changed and amt_changed:
                 # Both final values are supplied: the invariant check below decides consistency.
@@ -1337,6 +1431,7 @@ def edit_event(
             type_changed=type_changed and not values_changed,
             check_other_pricing=(
                 (values_changed or type_changed)
+                and not is_amount_only
                 and not (instrument_kind == "custom" and is_statement_opening)
             ),
             check_priced_cash_value=(values_changed or type_changed),

@@ -48,6 +48,7 @@ export interface ManualFieldPlan {
   mode: ManualAmountMode;
   showQuantity: boolean;
   showPrice: boolean;
+  showFees: boolean;
   quantityLabel: string;
   amountLabel: string;
   amountRequired: boolean;
@@ -77,6 +78,7 @@ export function manualFieldPlan(kind: string, eventType: string): ManualFieldPla
       mode: "amount",
       showQuantity: false,
       showPrice: false,
+      showFees: false,
       quantityLabel: "Quantity",
       amountLabel:
         (kind === "fixed_deposit" ? FIXED_DEPOSIT_AMOUNT_LABELS[ev] : undefined) ??
@@ -88,11 +90,12 @@ export function manualFieldPlan(kind: string, eventType: string): ManualFieldPla
     };
   }
 
-  if (ev === "DIVIDEND" || (kind === "sgb" && ev === "INTEREST")) {
+  if (ev === "DIVIDEND" || ev === "INTEREST") {
     return {
       mode: "amount",
       showQuantity: false,
       showPrice: false,
+      showFees: false,
       quantityLabel: "Quantity",
       amountLabel: ev === "DIVIDEND" ? "Dividend amount (₹)" : "Interest amount (₹)",
       amountRequired: true,
@@ -106,6 +109,7 @@ export function manualFieldPlan(kind: string, eventType: string): ManualFieldPla
       mode: "custom_valuation",
       showQuantity: true,
       showPrice: false,
+      showFees: false,
       quantityLabel: "Units",
       amountLabel: "Stated value (₹)",
       amountRequired: true,
@@ -118,6 +122,7 @@ export function manualFieldPlan(kind: string, eventType: string): ManualFieldPla
     mode: "units",
     showQuantity: true,
     showPrice: true,
+    showFees: true,
     quantityLabel: "Quantity",
     amountLabel: "Total amount (₹)",
     amountRequired: kind === "custom",

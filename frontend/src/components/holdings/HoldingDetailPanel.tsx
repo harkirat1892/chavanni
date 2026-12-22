@@ -94,6 +94,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     fees: "0",
     employee_amount: "",
     employer_amount: "",
+    voluntary_amount: "",
     taxable_corpus: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);

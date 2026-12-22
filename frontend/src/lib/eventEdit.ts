@@ -21,10 +21,12 @@ export interface EventEditPayload {
   cost_known?: boolean;
   /** Real purchase date of an opening balance or transfer in; "" clears it. */
   acquired_on?: string;
-  /** Employee share of an EPF CONTRIBUTION; "" clears it. */
+  /** Employee share of an EPF CONTRIBUTION or NPS BUY; "" clears it. */
   employee_amount?: string;
-  /** Employer share of an EPF CONTRIBUTION; "" clears it. */
+  /** Employer share of an EPF CONTRIBUTION or NPS BUY; "" clears it. */
   employer_amount?: string;
+  /** Voluntary share of an NPS BUY; "" clears it. */
+  voluntary_amount?: string;
   /** Part of an EPF OPENING_LOT balance in the taxable account; "" clears it (unknown). */
   taxable_corpus?: string;
   /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
@@ -43,10 +45,11 @@ export interface EventFormValues {
   fees: string;
   employee_amount: string;
   employer_amount: string;
+  voluntary_amount: string;
   taxable_corpus: string;
 }
 
-/** An event DTO as loaded by the forms; EPF fields may be absent on non-EPF events. */
+/** An event DTO as loaded by the forms; EPF/NPS fields may be absent on other events. */
 export interface EventFormSource {
   event_type: string;
   trade_date: string;
@@ -56,6 +59,7 @@ export interface EventFormSource {
   fees: string;
   employee_amount?: string | null;
   employer_amount?: string | null;
+  voluntary_amount?: string | null;
   taxable_corpus?: string | null;
 }
 
@@ -81,6 +85,7 @@ export function eventFormValues(ev: EventFormSource): EventFormValues {
     fees: ev.fees,
     employee_amount: ev.employee_amount ?? "",
     employer_amount: ev.employer_amount ?? "",
+    voluntary_amount: ev.voluntary_amount ?? "",
     taxable_corpus: ev.taxable_corpus ?? "",
   };
 }
@@ -169,8 +174,8 @@ function checkPlainDecimal(text: string, field: string): NumberCheck {
  * numerically equal value before its 8-decimal-place bound, so a CAS price stored with many
  * decimals is unchanged when re-sent in an equivalent form (even with trailing zeros).
  */
-function comparableDecimal(text: string): string | null {
-  const trimmed = text.trim();
+function comparableDecimal(text: string | undefined): string | null {
+  const trimmed = (text ?? "").trim();
   if (!trimmed) return null;
   if (trimmed.includes(",")) return null;
   if (NON_FINITE.test(trimmed)) return null;
@@ -359,12 +364,28 @@ export function eventEditHint(
     const checked = checkPlainDecimal(text, field);
     if (!checked.ok) return checked.error;
   }
-  if (instrumentKind === "fixed_deposit") {
+  const kind = (instrumentKind ?? "").trim().toLowerCase();
+  if (kind === "fixed_deposit") {
     return isPositive(toDec(changed.amount ?? original.amount))
       ? null
       : "Enter a fixed-deposit amount greater than zero.";
   }
   const evType = (draft.event_type || original.event_type).trim().toUpperCase();
+  // Balance assets (EPF/PPF) and cash-income events (DIVIDEND/INTEREST) are amount-only:
+  // never derive or announce a synthetic unit price.
+  if (kind === "epf" || kind === "ppf" || evType === "DIVIDEND" || evType === "INTEREST") {
+    return null;
+  }
+  if (kind === "custom" && evType === "VALUATION") {
+    const qtyVal = toDec(changed.quantity ?? original.quantity);
+    if (!isPositive(qtyVal)) {
+      return (
+        "Enter the number of units this stated value is for. A custom asset is counted in " +
+        "units; for a one-off asset such as a plot, enter 1."
+      );
+    }
+    return null;
+  }
   const typeChanged = evType !== original.event_type.trim().toUpperCase();
   const isBuySell = evType === "BUY" || evType === "SELL";
   const isCashValue = PRICED_CASH_VALUE_TYPES.has(evType);

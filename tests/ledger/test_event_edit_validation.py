@@ -1248,18 +1248,38 @@ def test_round3_switching_to_buy_clears_unknown_purchase_date(demo) -> None:
 
 
 @pytest.mark.parametrize(
-    "target",
-    ["SWITCH_IN", "DIVIDEND_REINVEST", "SGB_ISSUE", "RSU_VEST"],
+    ("target", "inst_kind"),
+    [
+        ("SWITCH_IN", "mutual_fund"),
+        ("DIVIDEND_REINVEST", "mutual_fund"),
+        ("SGB_ISSUE", "sgb"),
+        ("RSU_VEST", "equity"),
+    ],
 )
 @pytest.mark.parametrize("source", ["OPENING_LOT", "TRANSFER_IN"])
 def test_switching_unknown_date_acquisition_to_own_date_type_clears_unknown(
-    demo, source: str, target: str
+    demo, source: str, target: str, inst_kind: str
 ) -> None:
     from chavanni.core.db.connect import write_tx
 
     _cfg, conn, client = demo
     acc = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"])
-    inst = int(conn.execute("SELECT id FROM instruments LIMIT 1").fetchone()["id"])
+    row = conn.execute(
+        "SELECT id FROM instruments WHERE kind = ? LIMIT 1", (inst_kind,)
+    ).fetchone()
+    if row is not None:
+        inst = int(row["id"])
+    else:
+        with write_tx(conn):
+            inst = int(
+                conn.execute(
+                    """
+                    INSERT INTO instruments (kind, name, ticker)
+                    VALUES (?, ?, ?)
+                    """,
+                    (inst_kind, f"Test {inst_kind}", f"TST-{inst_kind.upper()}"),
+                ).lastrowid
+            )
     detail = {
         "cost_known": True,
         "acquired_known": False,
@@ -1295,3 +1315,104 @@ def test_switching_unknown_date_acquisition_to_own_date_type_clears_unknown(
     )
     assert new_detail.get("acquired_known") is True
     assert "original_acq_date" not in new_detail
+
+
+@pytest.mark.parametrize(
+    ("kind", "source_type", "bad_target"),
+    [
+        ("epf", "CONTRIBUTION", "BUY"),
+        ("epf", "CONTRIBUTION", "SELL"),
+        ("ppf", "CONTRIBUTION", "BUY"),
+        ("custom", "BUY", "CONTRIBUTION"),
+        ("custom", "BUY", "SWITCH_IN"),
+        ("equity", "BUY", "CONTRIBUTION"),
+        ("equity", "BUY", "INTEREST"),
+        ("equity", "BUY", "SGB_ISSUE"),
+        ("mutual_fund", "BUY", "RSU_VEST"),
+        ("sgb", "SGB_ISSUE", "DIVIDEND"),
+        ("sgb", "SGB_ISSUE", "RSU_VEST"),
+        ("nps", "BUY", "SELL"),
+        ("nps", "BUY", "INTEREST"),
+        ("nps", "BUY", "DIVIDEND"),
+        ("nps", "BUY", "TRANSFER_IN"),
+    ],
+)
+def test_edit_event_rejects_event_types_that_do_not_fit_kind(
+    demo, kind: str, source_type: str, bad_target: str
+) -> None:
+    from chavanni.core.db.connect import write_tx
+
+    _cfg, conn, client = demo
+    acc = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"])
+    with write_tx(conn):
+        inst = int(
+            conn.execute(
+                """
+                INSERT INTO instruments (kind, name, ticker)
+                VALUES (?, ?, ?)
+                """,
+                (kind, f"Kind Guard {kind}", f"KG-{kind.upper()}-{bad_target}"),
+            ).lastrowid
+        )
+        eid = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind,
+                    dedup_key, occurrence_index, detail, created_at
+                ) VALUES (?, ?, ?, '2025-01-10', NULL, '1', '1', '1000', '0', 'INR',
+                          'manual', ?, 0, '{}', '2025-01-10T00:00:00+00:00')
+                """,
+                (source_type, acc, inst, f"kind-guard-{kind}-{source_type}-{bad_target}"),
+            ).lastrowid
+        )
+    r = _patch(client, eid, {"event_type": bad_target})
+    assert r.status_code == 400, (kind, source_type, bad_target, r.text)
+
+
+@pytest.mark.parametrize(
+    ("kind", "ev_type"),
+    [
+        ("epf", "CONTRIBUTION"),
+        ("ppf", "INTEREST"),
+        ("equity", "DIVIDEND"),
+        ("sgb", "INTEREST"),
+    ],
+)
+def test_amount_only_edit_does_not_derive_synthetic_price(
+    demo, kind: str, ev_type: str
+) -> None:
+    from chavanni.core.db.connect import write_tx
+
+    _cfg, conn, client = demo
+    acc = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"])
+    with write_tx(conn):
+        inst = int(
+            conn.execute(
+                """
+                INSERT INTO instruments (kind, name, ticker)
+                VALUES (?, ?, ?)
+                """,
+                (kind, f"Amount Only {kind}", f"AO-{kind.upper()}-{ev_type}"),
+            ).lastrowid
+        )
+        eid = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind,
+                    dedup_key, occurrence_index, detail, created_at
+                ) VALUES (?, ?, ?, '2025-01-10', NULL, '1', '1', '1000', '0', 'INR',
+                          'manual', ?, 0, '{}', '2025-01-10T00:00:00+00:00')
+                """,
+                (ev_type, acc, inst, f"amount-only-{kind}-{ev_type}"),
+            ).lastrowid
+        )
+    r = _patch(client, eid, {"amount": "2500"})
+    assert r.status_code == 200, (kind, ev_type, r.text)
+    body = r.json()
+    assert Decimal(body["amount"]) == Decimal("2500")
+    # Stored price must remain 1, never synthetically derived as 2500 / 1 = 2500.
+    assert Decimal(body["price"]) == Decimal("1")

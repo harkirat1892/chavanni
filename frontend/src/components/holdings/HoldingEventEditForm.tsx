@@ -11,28 +11,8 @@ import {
 } from "../../lib/eventEdit";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { editEventTypesForKind } from "../../lib/manualAccounts";
+import { manualFieldPlan } from "../../lib/manualEntry";
 import { makeSaveKey } from "../../lib/saveKey";
-
-const EDIT_EVENT_TYPES = [
-  "OPENING_LOT",
-  "BUY",
-  "SELL",
-  "SWITCH_IN",
-  "SWITCH_IN_MERGER",
-  "SEGREGATION",
-  "SWITCH_OUT",
-  "REDEMPTION",
-  "DIVIDEND",
-  "DIVIDEND_REINVEST",
-  "INTEREST",
-  "CONTRIBUTION",
-  "WITHDRAWAL",
-  "TRANSFER_IN",
-  "TRANSFER_OUT",
-  "SGB_ISSUE",
-  "RSU_VEST",
-];
-
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 
@@ -69,7 +49,8 @@ export const HoldingEventEditForm: React.FC<{
   onEditEvent,
   setEditingEvId,
 }) => {
-  const unitFieldClass = detail.holding.kind === "fixed_deposit" ? "hidden" : "block space-y-0.5";
+  const kind = detail.holding.kind;
+  const plan = manualFieldPlan(kind, evDraft.event_type);
   const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const [baseline, setBaseline] = useState<EventFormValues | null>(null);
   useEffect(() => {
@@ -87,7 +68,25 @@ export const HoldingEventEditForm: React.FC<{
   if (editingEvId === null) return null;
   const original = detail.events.find((e) => e.id === editingEvId);
   const baseValues = baseline ?? (original ? eventFormValues(original) : null);
-  const hint = baseValues ? eventEditHint(baseValues, evDraft, detail.holding.kind) : null;
+  const hint = baseValues ? eventEditHint(baseValues, evDraft, kind) : null;
+  const buildPayload = (extra: Partial<EventEditPayload>): EventEditPayload => {
+    const diff: EventEditPayload = baseValues
+      ? { ...changedEventFields(baseValues, evDraft) }
+      : { ...evDraft };
+    if (!plan.showQuantity) delete diff.quantity;
+    if (!plan.showPrice) delete diff.price;
+    if (!plan.showFees) delete diff.fees;
+    const evType = evDraft.event_type.toUpperCase();
+    const isEpfContrib = kind === "epf" && evType === "CONTRIBUTION";
+    const isNpsBuy = kind === "nps" && evType === "BUY";
+    if (!isEpfContrib && !isNpsBuy) {
+      delete diff.employee_amount;
+      delete diff.employer_amount;
+    }
+    if (!isNpsBuy) delete diff.voluntary_amount;
+    if (!(kind === "epf" && evType === "OPENING_LOT")) delete diff.taxable_corpus;
+    return { ...diff, ...extra };
+  };
   return (
                   <form
                     noValidate
@@ -96,9 +95,7 @@ export const HoldingEventEditForm: React.FC<{
                       setMutBusy(true);
                       setMutErr(null);
                       setEditShortfall(null);
-                      const payload = baseValues
-                        ? { ...changedEventFields(baseValues, evDraft), save_key: saveKey }
-                        : { ...evDraft, save_key: saveKey };
+                      const payload = buildPayload({ save_key: saveKey });
                       try {
                         await onEditEvent(editingEvId, payload);
                         setSaveKey(makeSaveKey());
@@ -133,9 +130,9 @@ export const HoldingEventEditForm: React.FC<{
                           className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
                         >
                           {editEventTypesForKind(
-                            detail.holding.kind,
+                            kind,
                             evDraft.event_type,
-                            EDIT_EVENT_TYPES,
+                            undefined,
                             detail.events.some(
                               (ev) =>
                                 ev.id === editingEvId &&
@@ -161,50 +158,121 @@ export const HoldingEventEditForm: React.FC<{
                           className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
                         />
                       </label>
-                      <label className={unitFieldClass}>
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Units</span>
-                        <input
-                          type="text"
-                          required
-                          placeholder="Units"
-                          value={evDraft.quantity}
-                          onChange={(e) => setEvDraft({ ...evDraft, quantity: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                        />
-                      </label>
-                      <label className={unitFieldClass}>
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Price</span>
-                        <input
-                          type="text"
-                          required
-                          placeholder="Price"
-                          value={evDraft.price}
-                          onChange={(e) => setEvDraft({ ...evDraft, price: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                        />
-                      </label>
+                      {plan.showQuantity && (
+                        <label className="block space-y-0.5">
+                          <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                            {plan.quantityLabel}
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            required
+                            placeholder={plan.quantityLabel}
+                            value={evDraft.quantity}
+                            onChange={(e) => setEvDraft({ ...evDraft, quantity: e.target.value })}
+                            className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          />
+                        </label>
+                      )}
+                      {plan.showPrice && (
+                        <label className="block space-y-0.5">
+                          <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                            Price
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            required
+                            placeholder="Price"
+                            value={evDraft.price}
+                            onChange={(e) => setEvDraft({ ...evDraft, price: e.target.value })}
+                            className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          />
+                        </label>
+                      )}
                       <label className="block space-y-0.5">
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Amount</span>
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                          {plan.amountLabel}
+                        </span>
                         <input
                           type="text"
+                          inputMode="decimal"
                           required
-                          placeholder="Amount"
+                          placeholder={plan.amountPlaceholder}
                           value={evDraft.amount}
                           onChange={(e) => setEvDraft({ ...evDraft, amount: e.target.value })}
                           className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
                         />
                       </label>
-                      <label className={unitFieldClass}>
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Fees</span>
-                        <input
-                          type="text"
-                          required
-                          placeholder="Fees"
-                          value={evDraft.fees}
-                          onChange={(e) => setEvDraft({ ...evDraft, fees: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                        />
-                      </label>
+                      {plan.showFees && (
+                        <label className="block space-y-0.5">
+                          <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                            Fees
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            required
+                            placeholder="Fees"
+                            value={evDraft.fees}
+                            onChange={(e) => setEvDraft({ ...evDraft, fees: e.target.value })}
+                            className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          />
+                        </label>
+                      )}
+                      {kind === "nps" && evDraft.event_type === "BUY" && (
+                        <>
+                          <label className="block space-y-0.5">
+                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                              Employee share (₹)
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Optional"
+                              value={evDraft.employee_amount}
+                              onChange={(e) =>
+                                setEvDraft({ ...evDraft, employee_amount: e.target.value })
+                              }
+                              className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                            />
+                          </label>
+                          <label className="block space-y-0.5">
+                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                              Employer share (₹)
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Optional"
+                              value={evDraft.employer_amount}
+                              onChange={(e) =>
+                                setEvDraft({ ...evDraft, employer_amount: e.target.value })
+                              }
+                              className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                            />
+                          </label>
+                          <label className="block space-y-0.5 col-span-2">
+                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                              Voluntary share (₹)
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Optional"
+                              value={evDraft.voluntary_amount}
+                              onChange={(e) =>
+                                setEvDraft({ ...evDraft, voluntary_amount: e.target.value })
+                              }
+                              className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                            />
+                          </label>
+                          <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                            If any share is entered, employee, employer and voluntary must add up
+                            to the total.
+                          </p>
+                        </>
+                      )}
                       {detail.holding.kind === "epf" && evDraft.event_type === "CONTRIBUTION" && (
                         <>
                           <label className="block space-y-0.5">
@@ -283,13 +351,10 @@ export const HoldingEventEditForm: React.FC<{
                           setMutBusy(true);
                           setMutErr(null);
                           try {
-                            const payload: EventEditPayload = baseValues
-                              ? {
-                                  ...changedEventFields(baseValues, evDraft),
-                                  confirm_shortfall: true,
-                                  save_key: saveKey,
-                                }
-                              : { ...evDraft, confirm_shortfall: true, save_key: saveKey };
+                            const payload = buildPayload({
+                              confirm_shortfall: true,
+                              save_key: saveKey,
+                            });
                             await onEditEvent(editShortfall.eventId, payload);
                             setEditShortfall(null);
                             setEditingEvId(null);

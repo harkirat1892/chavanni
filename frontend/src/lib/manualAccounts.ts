@@ -88,6 +88,32 @@ const EDIT_EVENT_TYPES = [
   "RSU_VEST",
 ];
 
+const EDIT_EVENT_TYPES_BY_KIND: Record<string, readonly string[]> = {
+  equity: [
+    ...EVENT_TYPES_BY_KIND.equity,
+    "DIVIDEND_REINVEST",
+    "RSU_VEST",
+    "SWITCH_IN_MERGER",
+    "SEGREGATION",
+  ],
+  etf: [...EVENT_TYPES_BY_KIND.etf, "DIVIDEND_REINVEST", "SWITCH_IN_MERGER"],
+  mutual_fund: [
+    ...EVENT_TYPES_BY_KIND.mutual_fund,
+    "DIVIDEND_REINVEST",
+    "SWITCH_IN",
+    "SWITCH_IN_MERGER",
+    "SWITCH_OUT",
+    "REDEMPTION",
+    "SEGREGATION",
+  ],
+  sgb: [...EVENT_TYPES_BY_KIND.sgb, "REDEMPTION"],
+  epf: EVENT_TYPES_BY_KIND.epf,
+  ppf: EVENT_TYPES_BY_KIND.ppf,
+  fixed_deposit: EVENT_TYPES_BY_KIND.fixed_deposit,
+  custom: EVENT_TYPES_BY_KIND.custom,
+  nps: EVENT_TYPES_BY_KIND.nps,
+};
+
 /**
  * Event types the edit form offers for one asset kind; keeps the row's current type visible. A
  * statement's opening balance keeps its type: it adds only the units no other record explains.
@@ -100,16 +126,8 @@ export function editEventTypesForKind(
 ): string[] {
   if (statementBalance) return ["OPENING_LOT"];
   const k = (kind ?? "").toLowerCase();
-  if (k === "fixed_deposit") return eventTypesForKind(k);
-  const usesValuation = ["epf", "ppf", "custom"].includes(k);
-  const cash = ["epf", "ppf", "custom"].includes(k);
-  const provident = k === "epf" || k === "ppf";
-  const types = baseTypes.filter(
-    (t) =>
-      !(cash && (t === "TRANSFER_IN" || t === "TRANSFER_OUT")) &&
-      !(provident && (t === "DIVIDEND" || t === "DIVIDEND_REINVEST"))
-  );
-  if (usesValuation) types.push("VALUATION");
+  const allowed = EDIT_EVENT_TYPES_BY_KIND[k];
+  const types = allowed ? [...allowed] : [...baseTypes];
   if (current && !types.includes(current)) types.push(current);
   return types;
 }
