@@ -39,7 +39,10 @@ export const SettingsMcpConfig: React.FC<{
 
             <div className="cv-card overflow-hidden">
               <div className="px-4 py-2.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)] flex items-center justify-between">
-                <h3 className="text-[13px] font-semibold">Local Client Config (stdio)</h3>
+                <div>
+                  <h3 className="text-[13px] font-semibold">Local Client Config (stdio)</h3>
+                  <p className="text-[11px] text-[var(--cv-ink-muted)]">No token required</p>
+                </div>
                 <button
                   type="button"
                   onClick={() => copyText("stdio_cfg", stdioConfigSnippet)}

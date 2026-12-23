@@ -96,7 +96,7 @@ from chavanni.core.ledger.fixed_deposits import (
 )
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
-from chavanni.core.ledger.models import is_etf_instrument
+from chavanni.core.ledger.models import MatchedMove, is_etf_instrument
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
@@ -1462,9 +1462,10 @@ def _change_sentence(add: Decimal, skip: Decimal) -> str:
 
 
 def _statement_note(units: Decimal, explained: Decimal) -> str:
-    return (
-        f"Statement says {qty_text(units)} units, {qty_text(explained)} already in your records."
-    )
+    # The records are compared on the last settled day, before any later debit on the statement, so
+    # they can hold more than the statement. No more than the statement's own units are explained.
+    known = min(units, explained)
+    return f"Statement says {qty_text(units)} units, {qty_text(known)} already in your records."
 
 
 def _outcome_row_state(
@@ -1650,6 +1651,28 @@ def _preview_depository_groups(
         else:
             skip_out = add_out
 
+        moves_in: dict[int, MatchedMove] | None = None
+
+        def _recorded_cost_source(event_ids: list[int | None]) -> str | None:
+            """The own accounts whose recorded transfers out give every credit its cost, if they do."""
+            nonlocal moves_in
+            ledger_after = after_capture["add"][0] if "add" in after_capture else None
+            if ledger_after is None or not event_ids:
+                return None
+            if moves_in is None:
+                moves_in = {m.in_event_id: m for m in replay_lots(ledger_after).matched_moves}
+            sources: list[str] = []
+            events = {ev.id: ev for ev in ledger_after.events}
+            for event_id in event_ids:
+                move = moves_in.get(event_id) if event_id is not None else None
+                if move is None or not move.cost_known:
+                    return None
+                acc = ledger_after.accounts[events[move.out_event_id].account_id]
+                label = format_account_label(acc.institution, acc.external_id, acc.kind)
+                if label not in sources:
+                    sources.append(label)
+            return ", ".join(sources)
+
         groups_by_key: dict[str, DepositoryGroupPreview] = {}
         row_group: dict[int, str] = {}
         add_live = add_out.captured.live if add_out.captured is not None else None
@@ -1697,10 +1720,20 @@ def _preview_depository_groups(
             )
             dep_rows = [r for r in incoming_rows if r.row_index in set(all_indices)]
             suggested_answer: str | None = None
+            cost_from: str | None = None
             if needs_question:
                 dropped = [r for r in dep_rows if r.row_index not in set(skip_ids)]
                 qkind = group_question_kind(dep_rows, dropped)
-                base_reason = group_reason(ginfo.instrument_name, qkind, add_change - skip_change)
+                if qkind == QUESTION_CREDIT:
+                    cost_from = _recorded_cost_source(
+                        [
+                            add_out.inserted_event_ids.get(r.row_index)
+                            for r in (dropped or dep_rows)
+                        ]
+                    )
+                base_reason = group_reason(
+                    ginfo.instrument_name, qkind, add_change - skip_change, cost_from=cost_from
+                )
                 reason = f"{base_reason} {_change_sentence(add_change, skip_change)}"
                 if qkind == QUESTION_CREDIT and own_sources and before_ledger is not None:
                     own_rows = [r for r in (dropped or dep_rows) if r.row_index in own_sources]
@@ -1759,6 +1792,7 @@ def _preview_depository_groups(
                 add_snapshot=add_snap,
                 skip_snapshot=skip_snap,
                 suggested_answer=suggested_answer,
+                add_keeps_cost=cost_from is not None,
             )
             for ridx in all_indices:
                 row_group[ridx] = gkey
@@ -1861,8 +1895,8 @@ def _preview_depository_groups(
                             if removed > 0:
                                 line = (
                                     f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
-                                    f"removes {qty_text(removed)} units from the balance counted "
-                                    f"({_statement_note(q, explained)} It now adds {qty_text(added)} units.)"
+                                    f"removes {qty_text(removed)} units it added before, because your "
+                                    f"other records now explain them ({_statement_note(q, explained)} It now adds {qty_text(added)} units.)"
                                 )
                                 lines.append((None, line, "lowered", removed))
                             else:
@@ -1873,16 +1907,8 @@ def _preview_depository_groups(
                                 )
                                 lines.append((None, line, "raised", -removed))
                     else:
-                        if added <= ZERO_DEC and explained > q:
-                            removed = explained - q
-                            line = (
-                                f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
-                                f"{_statement_note(q, explained)} Removes {qty_text(removed)} units "
-                                "from the balance counted."
-                            )
-                            lines.append((row_index, line, "lowered", removed))
-                            continue
                         if added <= ZERO_DEC:
+                            # A statement balance only ever adds units; it never removes any.
                             if explained > 0:
                                 line = (
                                     f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
@@ -1952,7 +1978,12 @@ def _preview_depository_groups(
                                     amount=display_amt,
                                     reason=line,
                                     statement_units=after_ev.statement_units,
-                                    statement_explained=after_ev.statement_explained,
+                                    statement_explained=(
+                                        min(after_ev.statement_units, after_ev.statement_explained)
+                                        if after_ev.statement_units is not None
+                                        and after_ev.statement_explained is not None
+                                        else after_ev.statement_explained
+                                    ),
                                 )
                             break
 

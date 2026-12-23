@@ -40,6 +40,7 @@ from chavanni.core.ingest.depository import (
     stored_settlements_from_states,
 )
 from chavanni.core.ingest.instrument_kind import kind_for_isin
+from chavanni.core.ingest.instrument_names import fuller_name
 from chavanni.core.ingest.models import (
     CommitBlockedError,
     DepositoryGroupPreview,
@@ -206,6 +207,13 @@ def _upsert_instrument(
             conn.execute(
                 "UPDATE instruments SET kind = ? WHERE id = ?",
                 (corrected, int(row["id"])),
+            )
+        better_name = fuller_name(
+            inst.kind, row["name"], inst.name, (row["ticker"], inst.ticker, row["isin"], inst.isin)
+        )
+        if better_name is not None:
+            conn.execute(
+                "UPDATE instruments SET name = ? WHERE id = ?", (better_name, int(row["id"]))
             )
         if inst.kind == "nps":
             from chavanni.core.nps import nps_details_from_metadata

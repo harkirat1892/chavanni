@@ -759,10 +759,10 @@ test("a whole import (choose file, answer PAN and conflicts, commit) works with 
   );
   expect(panField.tag).toBe("INPUT");
   await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.type("WWWWW1234W");
   const repreview = page.waitForResponse(
     (res) => res.url().includes("/api/imports/preview") && res.request().method() === "POST"
   );
+  await page.keyboard.type("WWWWW1234W");
   await page.keyboard.press("Tab");
   await repreview;
   await page.waitForTimeout(100);

@@ -152,6 +152,24 @@ export const SettingsMcpTab: React.FC<{
               on this machine only and serves plain HTTP; put a TLS proxy in front before using it
               from another machine.
             </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] mt-1.5">
+              <a
+                href="https://github.com/shantanugoel/chavanni/blob/main/docs/extending/connected-apps.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline text-[var(--cv-accent)]"
+              >
+                Connected apps &amp; API docs
+              </a>
+              <a
+                href="https://github.com/shantanugoel/chavanni/blob/main/docs/cli-and-mcp.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline text-[var(--cv-accent)]"
+              >
+                CLI &amp; MCP docs
+              </a>
+            </div>
           </div>
 
           <ToggleSwitch
@@ -189,11 +207,19 @@ export const SettingsMcpTab: React.FC<{
 
       {/* Create Bearer Token */}
       <div className="cv-card p-5 space-y-3">
-        <h3 className="text-[14px] font-semibold">Issue MCP Bearer token</h3>
+        <div>
+          <h3 className="text-[14px] font-semibold">Issue API &amp; MCP token</h3>
+          <p className="text-[12px] text-[var(--cv-ink-muted)] mt-0.5">
+            The same Bearer token works for Connected Apps REST (
+            <span className="font-mono-code text-[var(--cv-ink)]">/api/ext/*</span>) and remote
+            MCP (<span className="font-mono-code text-[var(--cv-ink)]">/mcp</span>). Local stdio
+            MCP does not need a token.
+          </p>
+        </div>
         {sampleMode && (
           <p className="text-[12px] text-[var(--cv-warning)]">
-            MCP tokens belong to your real installation and cannot be created or changed in Sample
-            Data mode.
+            API &amp; MCP tokens belong to your real installation and cannot be created or changed
+            in Sample Data mode.
           </p>
         )}
         <form
@@ -361,7 +387,7 @@ export const SettingsMcpTab: React.FC<{
             <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--cv-gain)]">
               <span className="flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4" />
-                Copy your new MCP Bearer token now (shown once):
+                Copy your new API &amp; MCP Bearer token now (shown once):
               </span>
               <button
                 type="button"
@@ -419,7 +445,8 @@ export const SettingsMcpTab: React.FC<{
               {mcpTokens.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="text-center py-4 text-[var(--cv-ink-muted)]">
-                    No MCP tokens issued yet. Create one above for remote agents.
+                    No API &amp; MCP tokens issued yet. Create one above for connected apps or
+                    remote MCP clients.
                   </td>
                 </tr>
               ) : (
@@ -533,7 +560,7 @@ export const SettingsMcpTab: React.FC<{
                                         setBusyTokenId(t.id);
                                         try {
                                           await onResumeMcpToken(t.id);
-                                          setStatusMsg(`Resumed MCP token '${t.label}'.`);
+                                          setStatusMsg(`Resumed API & MCP token '${t.label}'.`);
                                         } catch (err) {
                                           setErrMsg(
                                             err instanceof Error
@@ -559,7 +586,7 @@ export const SettingsMcpTab: React.FC<{
                                         setBusyTokenId(t.id);
                                         try {
                                           await onPauseMcpToken(t.id);
-                                          setStatusMsg(`Paused MCP token '${t.label}'.`);
+                                          setStatusMsg(`Paused API & MCP token '${t.label}'.`);
                                         } catch (err) {
                                           setErrMsg(
                                             err instanceof Error
@@ -586,7 +613,7 @@ export const SettingsMcpTab: React.FC<{
                                     try {
                                       await onRevokeMcpToken(t.id);
                                       setConfirmRevokeId(null);
-                                      setStatusMsg(`Revoked MCP token '${t.label}'.`);
+                                      setStatusMsg(`Revoked API & MCP token '${t.label}'.`);
                                     } catch (err) {
                                       setErrMsg(
                                         err instanceof Error

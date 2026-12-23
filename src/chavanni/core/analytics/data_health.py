@@ -459,7 +459,7 @@ def _feed_facts(
     from chavanni.core.settings import get_app_settings
 
     ca_sync_enabled = (
-        get_app_settings(conn).get("sched_sync_corporate_actions_enabled", "false") == "true"
+        get_app_settings(conn).get("sched_sync_corporate_actions_enabled", "true") == "true"
     )
     feeds: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []

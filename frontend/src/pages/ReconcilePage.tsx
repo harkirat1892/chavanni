@@ -276,6 +276,14 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                               {r.corporate_action_hint}
                             </div>
                           )}
+                          {r.outside_broker_hint && (
+                            <div
+                              role="note"
+                              className="mt-1.5 p-1.5 rounded-[2px] border border-[var(--cv-accent)]/40 bg-[var(--cv-accent)]/5 text-[11px] text-[var(--cv-ink)] leading-snug break-words"
+                            >
+                              {r.outside_broker_hint}
+                            </div>
+                          )}
                         </td>
                         <td className="text-[12px] max-w-[220px] break-words">
                           <div>{r.account_label}</div>

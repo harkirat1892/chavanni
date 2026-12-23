@@ -9,11 +9,14 @@ Run the full check suite — ruff lint, privacy scan of tracked files, pytest su
 ## Frontend commands
 
 ```bash
+pnpm --dir frontend dev                # Vite dev server (proxies /api to http://127.0.0.1:8765)
 pnpm --dir frontend test               # Vitest component and helper tests
 pnpm --dir frontend test:e2e           # build, then Playwright browser tests
 pnpm --dir frontend test:e2e:install   # install Chromium into the Playwright cache if missing
 pnpm --dir frontend build && node scripts/check_frontend_size.mjs  # first-page size check (limit 250 KB)
 ```
+
+When running the Vite dev server alongside a backend on a non-default port or host, override the `/api` proxy target with `CHAVANNI_API_URL` (for example `CHAVANNI_API_URL=http://127.0.0.1:9000 pnpm --dir frontend dev`) or `CHAVANNI_API_PORT` (for example `CHAVANNI_API_PORT=9000 pnpm --dir frontend dev`). If `/api` requests return HTTP `501` (Not Implemented), another local server (such as `python3 -m http.server`) is likely listening on port `8765` instead of Chavanni; stop that process or point the proxy at Chavanni using one of those variables.
 
 Browser tests start their own servers on free ports and use temporary databases under temporary `CHAVANNI_DATA_DIR`, `CHAVANNI_CONFIG_DIR`, `HOME`, and XDG folders. Coverage includes:
 

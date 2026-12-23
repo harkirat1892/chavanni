@@ -2022,6 +2022,7 @@ def create_ext_read_service(
                 ],
                 "note": r.note,
                 "corporate_action_hint": r.corporate_action_hint,
+                "outside_broker_hint": r.outside_broker_hint,
             }
             for r in compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
         ]

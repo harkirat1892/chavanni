@@ -241,16 +241,16 @@ test("preview controls are locked while a two-file answer is pending, and a fail
   // Change the PAN on the second file, and make its re-preview slow.
   const panInput = page.getByLabel(/PAN for .*B1-ACC/);
   await expect(panInput).toBeVisible();
-  await panInput.fill("ZZZZZ9999Z");
   delayNext = true;
   const slowRequest = page.waitForRequest(
     (req) => req.url().includes("/api/imports/preview") && req.method() === "POST"
   );
-  await panInput.blur();
+  await panInput.fill("ZZZZZ9999Z");
   await slowRequest;
+  await panInput.blur();
   // While the slow answer runs, Continue and Commit are locked / say there is nothing to commit.
   await expect(continueButton).toBeDisabled();
-  const blockedCommit = page.getByRole("button", { name: "Nothing to commit yet" });
+  const blockedCommit = page.getByRole("button", { name: "Waiting for preview…" });
   await expect(blockedCommit).toBeVisible();
   await expect(blockedCommit).toBeDisabled();
   // The slow answer finishes and both previews now carry the same state number.
@@ -262,9 +262,10 @@ test("preview controls are locked while a two-file answer is pending, and a fail
   failNext = true;
   await continueButton.click();
   await expect(reopened.getByRole("alert")).toContainText("Request failed (test)");
-  const failedCommit = page.getByRole("button", { name: "Nothing to commit yet" });
+  const failedCommit = page.getByRole("button", { name: "Fix 1 missing point first" });
   await expect(failedCommit).toBeVisible();
   await expect(failedCommit).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Preview again" })).toBeVisible();
   await page.unroute("**/api/imports/preview");
 });
 

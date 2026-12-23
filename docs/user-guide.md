@@ -69,7 +69,7 @@ If an entry, edit, or delete would leave a sale larger than the recorded holding
 
 - **Quality** collects everything that makes a figure estimated, unknown, or incomplete: missing or stale prices, unknown cost or purchase date, statement mismatches, unverified demat/folio links, damaged or stale statements, feed problems, and backup issues. Each item states how many items and how much value are affected and links to the fix.
 - Figures share four quality states: `exact`, `estimated`, `unknown`, and `incomplete`. Unavailable values show `—`, never `₹0`. A statement value or date is never presented as a known cost or purchase date.
-- **Reconcile** compares statement balances with the replayed ledger at the statement date. Rows show `match`, `mismatch`, or `can't compare` (for example two demats with different dates or missing purchases). Before any statements exist it shows a neutral "Nothing checked yet".
+- **Reconcile** compares statement balances with the replayed ledger at the statement date. Rows show `match`, `mismatch`, or `can't compare` (for example two demats with different dates or missing purchases). Before any statements exist it shows a neutral "Nothing checked yet". A note appears when a broker marked as settling in a demat that isn't in Chavanni holds units that your only demat's statement may already include.
 
 ## Summary and look-through
 

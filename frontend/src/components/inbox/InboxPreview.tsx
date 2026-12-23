@@ -13,8 +13,10 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountErrors = {}, accountOverrides, batchItems, choosePan, choosePanForAccounts, committableItems, committing, commitBlockedReason = "", confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, previewReady, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountErrors = {}, accountOverrides, batchItems, choosePan, choosePanForAccounts, committableItems, committing, commitBlockedReason = "", confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, handleCustomPanChange, hasOutdatedPreview = false, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, previewReady, refreshPanInput, refreshPending, refreshPreview, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
   const previewNotReady = previewReady === false;
+  const previewRunning = refreshPending ?? previewing;
+  const previewCurrent = !previewRunning && !hasOutdatedPreview;
   const previewHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const firstMissingRef = useRef<HTMLLIElement | null>(null);
   const panEditedDuringFocusRef = useRef<Record<string, boolean>>({});
@@ -145,11 +147,12 @@ export const InboxPreview: React.FC<{
                       </ul>
                     </div>
                   )}
-                  {lostEditMessages.length > 0 && (
+                  {lostEditMessages.length > 0 && previewCurrent && (
                     <label className="max-w-[260px] flex items-start gap-2 text-[12px] p-2 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)]">
                       <input
                         type="checkbox"
                         checked={confirmLostEdits}
+                        disabled={committing || previewRunning}
                         onChange={(e) => setConfirmLostEdits(e.target.checked)}
                         aria-label="Confirm that the listed hand edits or deletions will be lost"
                         className="mt-0.5"
@@ -168,14 +171,27 @@ export const InboxPreview: React.FC<{
                       {commitBlockedReason}
                     </span>
                   )}
+                  {(hasOutdatedPreview || failedPreviewCount > 0) &&
+                    !previewRunning &&
+                    !committing &&
+                    refreshPreview && (
+                      <button
+                        type="button"
+                        onClick={() => void refreshPreview()}
+                        className="px-3 py-2 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)]"
+                      >
+                        Preview again
+                      </button>
+                    )}
                   <button
                     type="button"
                     title={commitBlockedReason || undefined}
                     disabled={
                       committableItems.length === 0 ||
                       committing ||
-                      previewing ||
+                      previewRunning ||
                       previewNotReady ||
+                      hasOutdatedPreview ||
                       missingPoints.length > 0 ||
                       needsLostEditConfirmation
                     }
@@ -184,14 +200,16 @@ export const InboxPreview: React.FC<{
                   >
                     {committing
                       ? "Committing…"
-                      : previewNotReady
-                      ? "Nothing to commit yet"
+                      : previewRunning
+                      ? "Waiting for preview…"
                       : committableItems.length === 0
                       ? batchItems.some((it) => it.preview?.already_imported)
                         ? "Already imported"
                         : "Nothing to commit yet"
                       : missingPoints.length > 0
                       ? `Fix ${missingPoints.length} missing point${missingPoints.length === 1 ? "" : "s"} first`
+                      : hasOutdatedPreview
+                      ? "Preview again to commit"
                       : needsLostEditConfirmation
                       ? `Confirm ${lostEditMessages.length} lost change${lostEditMessages.length === 1 ? "" : "s"} first`
                       : rereadNothingChanges
@@ -241,6 +259,7 @@ export const InboxPreview: React.FC<{
                         <input
                           aria-label="PAN for all accounts in this file"
                           autoComplete="off"
+                          disabled={committing}
                           value={sharedPan}
                           onChange={(e) => setSharedPan(e.target.value.toUpperCase())}
                           onKeyDown={(e) => {
@@ -373,7 +392,9 @@ export const InboxPreview: React.FC<{
                                       ...p,
                                       [key]: true,
                                     }));
-                                    void repreviewWithPanMap(choosePan(key, ""));
+                                    if ((panMap[key] || "").trim() !== "") {
+                                      void repreviewWithPanMap(choosePan(key, ""));
+                                    }
                                   } else {
                                     const chosen = pans.find(
                                       (p) => p.pan_id === e.target.value
@@ -403,18 +424,36 @@ export const InboxPreview: React.FC<{
                                   }
                                   aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
                                   autoComplete="off"
+                                  disabled={committing}
                                   value={panMap[key] || ""}
                                   onFocus={() => {
                                     panEditedDuringFocusRef.current[key] = false;
                                   }}
                                   onChange={(e) => {
                                     panEditedDuringFocusRef.current[key] = true;
-                                    choosePan(key, e.target.value.toUpperCase());
+                                    const value = e.target.value.toUpperCase();
+                                    if (handleCustomPanChange) {
+                                      handleCustomPanChange(key, value);
+                                    } else {
+                                      choosePan(key, value);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      void refreshPanInput?.(key, true);
+                                    }
                                   }}
                                   onBlur={() => {
                                     const untouched = panEditedDuringFocusRef.current[key] === false;
                                     delete panEditedDuringFocusRef.current[key];
-                                    if (!untouched) void repreviewWithPanMap(panMap);
+                                    if (!untouched) {
+                                      if (refreshPanInput) {
+                                        void refreshPanInput(key);
+                                      } else {
+                                        void repreviewWithPanMap(panMap);
+                                      }
+                                    }
                                   }}
                                   placeholder="ABCDE1234F"
                                   className="w-28 px-2 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
@@ -596,6 +635,7 @@ export const InboxPreview: React.FC<{
                           previewWithMapping={s.previewWithMapping}
                           previewWithRecipe={s.previewWithRecipe}
                           previewBusy={previewing || committing}
+                          commitBusy={committing}
                         />
                       )}
                     </div>

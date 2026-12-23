@@ -4739,6 +4739,12 @@ export interface components {
              * @description Answer that fits when the units are already held there or at a linked broker (skip), never preselected.
              */
             suggested_answer?: string | null;
+            /**
+             * Add Keeps Cost
+             * @description Add carries over the cost recorded with the transfer out of the person's other demat.
+             * @default false
+             */
+            add_keeps_cost: boolean;
         };
         /** DiagnosticsResponse */
         DiagnosticsResponse: {
@@ -7546,6 +7552,18 @@ export interface components {
             asset_mix?: components["schemas"]["BreakdownSliceDto"][];
             /** Market Cap Mix */
             market_cap_mix?: components["schemas"]["BreakdownSliceDto"][];
+            /**
+             * Market Cap Eligible Count
+             * @description Holdings eligible for equity market-cap look-through (direct company shares and look-through-eligible ETFs/mutual funds, excluding gold, debt, unknown funds, REITs/InvITs and bonds).
+             * @default 0
+             */
+            market_cap_eligible_count: number;
+            /**
+             * Market Cap Unpriced Count
+             * @description Subset of market_cap_eligible_count with no current price, so they cannot be valued for equity market-cap mix yet.
+             * @default 0
+             */
+            market_cap_unpriced_count: number;
             /** Sector Mix */
             sector_mix?: components["schemas"]["BreakdownSliceDto"][];
             /** Top Holdings */
@@ -8558,6 +8576,11 @@ export interface components {
             transcribed_by_agent: boolean;
             /** Corporate Action Hint */
             corporate_action_hint?: string | null;
+            /**
+             * Outside Broker Hint
+             * @description Set when a broker marked as settling outside Chavanni may hold the same units as this statement of the person's only demat, so they may be counted twice.
+             */
+            outside_broker_hint?: string | null;
             quality: components["schemas"]["QualityDto"];
         };
         /** RecoveryKeyCreatedResponse */

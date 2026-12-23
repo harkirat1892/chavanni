@@ -90,7 +90,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             themeKey={themeKey}
             privacy={privacy}
           />
-          <OverviewAllocation data={data} privacy={privacy} themeKey={themeKey} />
+          <OverviewAllocation
+            data={data}
+            privacy={privacy}
+            themeKey={themeKey}
+            syncing={syncing}
+            sampleMode={sampleMode}
+            onSyncAll={onSyncAll}
+          />
           <OverviewPluginCards
             cards={data.plugin_cards ?? []}
             privacy={privacy}

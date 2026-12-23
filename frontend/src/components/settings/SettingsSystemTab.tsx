@@ -37,7 +37,7 @@ export const SettingsSystemTab: React.FC<{
   setSchedBusyJob: React.Dispatch<React.SetStateAction<string | null>>;
   onUpdatePreferences: (prefs: Record<string, string>, confirmBackupSecondDir?: boolean) => Promise<PreferencesUpdateResponse>;
   onUpdateSchedule: (jobName: string, enabled: boolean, cron: string) => Promise<void>;
-  onRunJob: (jobName: string) => Promise<void>;
+  onRunJob: (jobName: string) => Promise<unknown>;
   onRestoreIgnoredInstrument: (instrumentId: number) => Promise<void>;
   onRunBackup: () => Promise<void>;
   onResetNotes: () => Promise<void>;
@@ -68,7 +68,7 @@ export const SettingsSystemTab: React.FC<{
   const [backfillEnd, setBackfillEnd] = useState("");
   const [backfillBusy, setBackfillBusy] = useState(false);
   const caSyncEnabled =
-    (summary?.preferences?.sched_sync_corporate_actions_enabled ?? "false") === "true";
+    (summary?.preferences?.sched_sync_corporate_actions_enabled ?? "true") === "true";
   return (
         <div className="space-y-4">
           <div className="cv-card p-5 space-y-3">
@@ -283,10 +283,10 @@ export const SettingsSystemTab: React.FC<{
             </div>
             <div className="border-t border-[var(--cv-rule)] pt-3 space-y-2.5">
               <div className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
-                <strong>Corporate-action data (NSE &amp; BSE)</strong> is off by default because
-                exchange website terms restrict automated scraping without owner consent. Turn it
-                on above to download daily NSE PR archives; BSE bhavcopy is fetched only when you
-                hold a BSE-only share.
+                <strong>Corporate-action data (NSE &amp; BSE)</strong> is enabled by default so
+                splits, bonuses, and ISIN changes are detected automatically. It downloads daily
+                NSE PR archives; BSE bhavcopy is fetched only when you hold a BSE-only share. You
+                can pause or turn it off above at any time.
               </div>
               <form
                 className="flex flex-wrap items-end gap-2.5"

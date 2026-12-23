@@ -1,3 +1,4 @@
+import { RefreshCw } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ECharts } from "echarts";
 import type { components } from "../../api/schema";
@@ -10,11 +11,81 @@ import { buildSectorBarOption } from "../../lib/overviewCharts";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
+interface MarketCapEmptyState {
+  kind: "no-holdings" | "unpriced" | "missing-metadata";
+  message: string;
+  showSyncAction: boolean;
+  allUnclassified: boolean;
+}
+
+function getMarketCapEmptyState(
+  data: OverviewResponse,
+  capMix: NonNullable<OverviewResponse["market_cap_mix"]>,
+  privacy: boolean
+): MarketCapEmptyState | null {
+  const allUnclassified =
+    capMix.length > 0 && capMix.every((s) => s.label.trim().toLowerCase() === "unclassified");
+
+  if (capMix.length > 0 && !allUnclassified) {
+    return null;
+  }
+
+  const eligibleCount = data.market_cap_eligible_count ?? 0;
+  const unpricedCount = data.market_cap_unpriced_count ?? 0;
+  const hasPricedEligible = eligibleCount > unpricedCount;
+  const hasUnpricedEligible = unpricedCount > 0;
+
+  if (allUnclassified) {
+    const unclassifiedTotal = capMix.reduce((sum, s) => sum + Number(s.value || 0), 0);
+    const totalSuffix =
+      unclassifiedTotal > 0 ? ` (${fmtCompactInr(unclassifiedTotal, privacy)})` : "";
+    return {
+      kind: "missing-metadata",
+      message: hasUnpricedEligible
+        ? `Market cap is unavailable for all identified company holdings${totalSuffix}. Run Sync feeds for prices, equity metadata, or MF Monthly Holdings to compute market-cap mix.`
+        : `Market cap is unavailable for all identified company holdings${totalSuffix}. Run Sync feeds for equity metadata or MF Monthly Holdings to compute market-cap mix.`,
+      showSyncAction: true,
+      allUnclassified: true,
+    };
+  }
+
+  if (eligibleCount === 0) {
+    return {
+      kind: "no-holdings",
+      message: "No equity holdings in this scope.",
+      showSyncAction: false,
+      allUnclassified: false,
+    };
+  }
+
+  if (!hasPricedEligible && hasUnpricedEligible) {
+    return {
+      kind: "unpriced",
+      message:
+        "Equity prices haven't been synced yet. Run Sync feeds to fetch latest prices and compute market-cap mix.",
+      showSyncAction: true,
+      allUnclassified: false,
+    };
+  }
+
+  return {
+    kind: "missing-metadata",
+    message: hasUnpricedEligible
+      ? "No market-cap data in this scope yet. Run Sync feeds for prices, equity metadata, or MF Monthly Holdings."
+      : "No market-cap data in this scope yet. Run Sync feeds for equity metadata or MF Monthly Holdings.",
+    showSyncAction: true,
+    allUnclassified: false,
+  };
+}
+
 export const OverviewAllocation: React.FC<{
   data: OverviewResponse;
   privacy: boolean;
   themeKey: string;
-}> = ({ data, privacy, themeKey }) => {
+  syncing?: boolean;
+  sampleMode?: boolean;
+  onSyncAll?: () => void;
+}> = ({ data, privacy, themeKey, syncing = false, sampleMode = false, onSyncAll }) => {
   const [breakdownMode, setBreakdownMode] = useState<"cap" | "sector">("cap");
   const [assetShowTable, setAssetShowTable] = useState(false);
   const [capShowTable, setCapShowTable] = useState(false);
@@ -23,11 +94,44 @@ export const OverviewAllocation: React.FC<{
   const assetMix = useMemo(() => data.asset_mix || [], [data.asset_mix]);
   const capMix = useMemo(() => data.market_cap_mix || [], [data.market_cap_mix]);
   const sectorMix = useMemo(() => data.sector_mix || [], [data.sector_mix]);
+  const capEmptyState = useMemo(
+    () => getMarketCapEmptyState(data, capMix, privacy),
+    [data, capMix, privacy]
+  );
   const assetPalette = overviewPalette();
   const sectorBarOption = useMemo(
     () => buildSectorBarOption(sectorMix, privacy),
     [sectorMix, privacy]
   );
+
+  const renderCapEmptyState = (compact = false) => {
+    if (!capEmptyState) return null;
+    return (
+      <div
+        className={
+          compact
+            ? "mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] px-3 py-2 text-[12px] text-[var(--cv-ink-muted)]"
+            : "my-auto py-8 px-4 flex flex-col items-center justify-center gap-3 text-center text-[12px] text-[var(--cv-ink-muted)]"
+        }
+      >
+        <p className={compact ? "leading-snug" : "max-w-sm leading-relaxed"}>
+          {capEmptyState.message}
+        </p>
+        {capEmptyState.showSyncAction && onSyncAll && (
+          <button
+            type="button"
+            disabled={syncing || sampleMode}
+            title={sampleMode ? "Not available with sample data" : undefined}
+            onClick={onSyncAll}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-transparent text-[12px] font-semibold text-[var(--cv-ink)] hover:border-[var(--cv-accent)] disabled:opacity-60 transition-colors shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+            <span>{syncing ? "Syncing…" : "Sync feeds"}</span>
+          </button>
+        )}
+      </div>
+    );
+  };
   useEffect(() => {
     if (assetShowTable || !donutRef.current || assetMix.length === 0) return;
     const el = donutRef.current;
@@ -256,32 +360,37 @@ export const OverviewAllocation: React.FC<{
                 </div>
 
                 {capShowTable ? (
-                  <div className="overflow-auto max-h-[220px] border border-[var(--cv-rule)] rounded-[2px]" tabIndex={0}>
-                    <table className="cv-ledger-table cv-ledger-table-compact">
-                      <thead>
-                        <tr>
-                          <th>Market Cap</th>
-                          <th className="num">Value</th>
-                          <th className="num">Share</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {capMix.map((s) => (
-                          <tr key={s.label}>
-                            <td className="font-semibold">{s.label}</td>
-                            <td className="num">
-                              <Money value={s.value} privacy={privacy} />
-                            </td>
-                            <td className="num">{s.pct}%</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : capMix.length === 0 ? (
-                  <div className="py-10 text-center text-[12px] text-[var(--cv-ink-muted)]">
-                    No equity market-cap data in this scope.
-                  </div>
+                  capMix.length === 0 ? (
+                    renderCapEmptyState()
+                  ) : (
+                    <>
+                      {capEmptyState?.allUnclassified && renderCapEmptyState(true)}
+                      <div className="overflow-auto max-h-[220px] border border-[var(--cv-rule)] rounded-[2px]" tabIndex={0}>
+                        <table className="cv-ledger-table cv-ledger-table-compact">
+                          <thead>
+                            <tr>
+                              <th>Market Cap</th>
+                              <th className="num">Value</th>
+                              <th className="num">Share</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {capMix.map((s) => (
+                              <tr key={s.label}>
+                                <td className="font-semibold">{s.label}</td>
+                                <td className="num">
+                                  <Money value={s.value} privacy={privacy} />
+                                </td>
+                                <td className="num">{s.pct}%</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )
+                ) : capEmptyState ? (
+                  renderCapEmptyState()
                 ) : (
                   <div className="space-y-4 my-auto">
                     {/* Proportional Stacked Bar */}

@@ -9851,6 +9851,51 @@ def compute_reconcile(
             and links_now.info(acc.id).outside
         )
 
+    def _outside_broker_hint(
+        owner: object, inst_id: int, sns_list: Sequence[StatementSnapshot]
+    ) -> str | None:
+        """Brokers marked as settling outside Chavanni whose units this statement may include.
+
+        Units are not changed: the choice is the person's. With one demat, a statement with room
+        for the broker's units is the only sign that the choice may be a mistake. Units that other
+        brokers' trades already explain are in those brokers' lots, not in the demat's own.
+        """
+        with_statement = {sn.account_id: sn for sn in sns_list}
+        found: list[tuple[str, Decimal]] = []
+        reported = room = ZERO
+        for acc in sorted(ledger.accounts.values(), key=account_order_key):
+            if acc.owner_pan != owner or not _live(acc) or not _held_outside(acc, with_statement):
+                continue
+            demats = links_now.holder_demats(acc.id)
+            snap = with_statement.get(demats[0]) if len(demats) == 1 else None
+            if snap is None:
+                continue
+            reported = snap.reported_units
+            room = min(reported, _computed(snap.account_id, inst_id, snap.as_of))
+            units = _computed(acc.id, inst_id, snap.as_of)
+            if ZERO < units <= room + Decimal("0.005"):
+                found.append((format_account_label(acc.institution, acc.external_id, acc.kind), units))
+        if not found:
+            return None
+        names = [f"{label} ({_plain_decimal_text(units)} units)" for label, units in found]
+        shown = f"the {_plain_decimal_text(room)} in this statement"
+        if room < reported:
+            shown += " that no other broker's trades explain"
+        together = sum((units for _label, units in found), ZERO) <= room + Decimal("0.005")
+        if len(found) == 1:
+            marked, include = "is marked", "already includes them"
+        elif together:
+            marked, include = "are marked", "already includes them"
+        else:
+            marked = "are marked"
+            include = "already includes the units of one of them (there is no room for all)"
+        return (
+            f"May be counted twice: {', '.join(names)} {marked} as settling in a demat that isn't "
+            f"in Chavanni, so these units are counted on top of {shown}. If the statement "
+            f"{include}, choose this demat for that broker in Settings → Family & PANs. If they "
+            "really are in another demat, nothing is wrong."
+        )
+
     rows: list[ReconcileRow] = []
     for gk, sns in groups.items():
         kind, owner, inst_id = gk
@@ -10333,7 +10378,19 @@ def compute_reconcile(
                 note=(f"{row.note} {note}" if row.note else note),
             )
         adjusted_rows.append(row)
-    rows = _attach_reconcile_ca_hints(ledger, adjusted_rows)
+    rows = [
+        replace(row, outside_broker_hint=hint)
+        if row.scope == "pan"
+        and (
+            hint := _outside_broker_hint(
+                row.owner_pan,
+                row.instrument_id,
+                groups[("pan", row.owner_pan, row.instrument_id)],
+            )
+        )
+        else row
+        for row in _attach_reconcile_ca_hints(ledger, adjusted_rows)
+    ]
     rows.sort(
         key=lambda r: (
             0 if r.status == "mismatch" else 1 if r.status == "can't compare" else 2,

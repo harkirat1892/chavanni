@@ -369,7 +369,9 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: /Ledger events \(/ }).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("row", { name: /2026-06-07/ })).toBeVisible();
+  await expect(
+    page.getByRole("row", { name: /2026-06-07/ }).filter({ hasText: "Made Up Broker" })
+  ).toBeVisible();
 
   // Undo the mapped import from Import history, by keyboard.
   await nav.getByRole("button", { name: "Inbox" }).focus();
@@ -388,7 +390,9 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: /Ledger events \(/ }).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("row", { name: /2026-06-07/ })).toHaveCount(0);
+  await expect(
+    page.getByRole("row", { name: /2026-06-07/ }).filter({ hasText: "Made Up Broker" })
+  ).toHaveCount(0);
 });
 
 test("shows the tax worksheet for one PAN and switches to another", async ({

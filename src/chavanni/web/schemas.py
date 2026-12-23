@@ -740,6 +740,21 @@ class OverviewResponse(BaseModel):
     holdings_count: int = 0
     asset_mix: list[BreakdownSliceDto] = Field(default_factory=list)
     market_cap_mix: list[BreakdownSliceDto] = Field(default_factory=list)
+    market_cap_eligible_count: int = Field(
+        default=0,
+        description=(
+            "Holdings eligible for equity market-cap look-through (direct company shares and "
+            "look-through-eligible ETFs/mutual funds, excluding gold, debt, unknown funds, "
+            "REITs/InvITs and bonds)."
+        ),
+    )
+    market_cap_unpriced_count: int = Field(
+        default=0,
+        description=(
+            "Subset of market_cap_eligible_count with no current price, so they cannot be "
+            "valued for equity market-cap mix yet."
+        ),
+    )
     sector_mix: list[BreakdownSliceDto] = Field(default_factory=list)
     top_holdings: list[OverviewHoldingDto] = Field(default_factory=list)
     top_gainers: list[OverviewHoldingDto] = Field(default_factory=list)
@@ -1295,6 +1310,11 @@ class ReconcileRowDto(BaseModel):
     note: str = Field(default="", description="Why a row can't be compared, or how mixed dates were compared.")
     transcribed_by_agent: bool = False
     corporate_action_hint: str | None = None
+    outside_broker_hint: str | None = Field(
+        default=None,
+        description="Set when a broker marked as settling outside Chavanni may hold the same units "
+        "as this statement of the person's only demat, so they may be counted twice.",
+    )
     quality: QualityDto
 
 
@@ -2237,6 +2257,10 @@ class DepositoryGroupDto(BaseModel):
     suggested_answer: str | None = Field(
         default=None,
         description="Answer that fits when the units are already held there or at a linked broker (skip), never preselected.",
+    )
+    add_keeps_cost: bool = Field(
+        default=False,
+        description="Add carries over the cost recorded with the transfer out of the person's other demat.",
     )
 
 

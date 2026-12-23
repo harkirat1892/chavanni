@@ -53,7 +53,10 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [copiedState, setCopiedState] = useState<{
+    kind: "command" | "path";
+    value: string;
+  } | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<BackupFileDto | null>(null);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -62,13 +65,21 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
   const kindsPresent = new Set(backups.map((b) => b.kind));
   const showCliCommands = launchMode !== "start";
 
-  const copyCommand = async (command: string) => {
+  const copyValue = async (kind: "command" | "path", value: string) => {
     try {
-      await navigator.clipboard.writeText(command);
-      setCopiedPath(command);
-      setTimeout(() => setCopiedPath((cur) => (cur === command ? null : cur)), 1500);
+      await navigator.clipboard.writeText(value);
+      setError(null);
+      setCopiedState({ kind, value });
+      setTimeout(
+        () =>
+          setCopiedState((cur) =>
+            cur && cur.kind === kind && cur.value === value ? null : cur
+          ),
+        1500
+      );
     } catch {
-      setCopiedPath(null);
+      setCopiedState(null);
+      setError(`Could not copy to clipboard. Copy manually: ${value}`);
     }
   };
 
@@ -176,16 +187,22 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
                       {showCliCommands && b.restore_command && (
                         <button
                           type="button"
-                          onClick={() => copyCommand(b.restore_command!)}
+                          onClick={() => copyValue("command", b.restore_command!)}
                           className="inline-flex items-center gap-0.5 whitespace-nowrap text-[var(--cv-accent)] hover:underline"
                           title={b.restore_command}
                         >
-                          {copiedPath === b.restore_command ? (
+                          {copiedState?.kind === "command" &&
+                          copiedState.value === b.restore_command ? (
                             <Check className="w-3 h-3" />
                           ) : (
                             <Copy className="w-3 h-3" />
                           )}
-                          <span>{copiedPath === b.restore_command ? "Copied" : "Copy restore command"}</span>
+                          <span>
+                            {copiedState?.kind === "command" &&
+                            copiedState.value === b.restore_command
+                              ? "Copied"
+                              : "Copy restore command"}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -193,24 +210,46 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
                   <td className="whitespace-nowrap">{KIND_LABELS[b.kind] ?? b.kind}</td>
                   <td className="num whitespace-nowrap">{(b.size_bytes / 1024).toFixed(1)} KB</td>
                   <td className="whitespace-nowrap">
-                    {b.verified !== false ? (
-                      <button
-                        type="button"
-                        disabled={sampleMode || restoreBusy}
-                        title={sampleMode ? "Not available in sample mode" : `Restore ${b.name}`}
-                        aria-label={`Restore ${b.name}`}
-                        onClick={() => {
-                          setRestoreError(null);
-                          setRestoreTarget(b);
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[11.5px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>Restore</span>
-                      </button>
-                    ) : (
-                      <span className="text-[11px] text-[var(--cv-ink-muted)]">—</span>
-                    )}
+                    <div className="inline-flex items-center gap-1.5">
+                      {b.path && (
+                        <button
+                          type="button"
+                          title={b.path}
+                          aria-label={`Copy path for ${b.name}`}
+                          onClick={() => copyValue("path", b.path!)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[11.5px] font-semibold hover:border-[var(--cv-accent)]"
+                        >
+                          {copiedState?.kind === "path" && copiedState.value === b.path ? (
+                            <Check className="w-3 h-3 text-[var(--cv-gain)]" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>
+                            {copiedState?.kind === "path" && copiedState.value === b.path
+                              ? "Copied"
+                              : "Copy path"}
+                          </span>
+                        </button>
+                      )}
+                      {b.verified !== false ? (
+                        <button
+                          type="button"
+                          disabled={sampleMode || restoreBusy}
+                          title={sampleMode ? "Not available in sample mode" : `Restore ${b.name}`}
+                          aria-label={`Restore ${b.name}`}
+                          onClick={() => {
+                            setRestoreError(null);
+                            setRestoreTarget(b);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[11.5px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Restore</span>
+                        </button>
+                      ) : !b.path ? (
+                        <span className="text-[11px] text-[var(--cv-ink-muted)]">—</span>
+                      ) : null}
+                    </div>
                   </td>
                 </tr>
               ))

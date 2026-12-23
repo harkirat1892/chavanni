@@ -88,6 +88,7 @@ export const InboxUploadTab: React.FC<{
               type="file"
               multiple
               accept={STATEMENT_FILE_ACCEPT}
+              disabled={committing}
               onChange={(e) => {
                 if (e.target.files?.length) addFiles(e.target.files);
                 e.target.value = "";
@@ -98,6 +99,7 @@ export const InboxUploadTab: React.FC<{
             />
             <button
               type="button"
+              disabled={committing}
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragActive(true);
@@ -144,8 +146,9 @@ export const InboxUploadTab: React.FC<{
                   <span>Queued files ({files.length}, sorted by filename)</span>
                   <button
                     type="button"
+                    disabled={committing}
                     onClick={clearAllFiles}
-                    className="inline-flex items-center justify-center min-h-6 px-1 text-[var(--cv-loss)] font-semibold hover:underline"
+                    className="inline-flex items-center justify-center min-h-6 px-1 text-[var(--cv-loss)] font-semibold hover:underline disabled:opacity-50"
                   >
                     Clear all
                   </button>
@@ -164,9 +167,10 @@ export const InboxUploadTab: React.FC<{
                         </span>
                         <button
                           type="button"
+                          disabled={committing}
                           aria-label={`Remove ${maskPanText(f.name)}`}
                           onClick={() => removeFile(id)}
-                          className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
+                          className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)] disabled:opacity-50"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -185,6 +189,7 @@ export const InboxUploadTab: React.FC<{
                 <input
                   type="password"
                   value={password}
+                  disabled={committing}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Leave blank to try saved CAS passwords from Settings"
                   className="mt-1 w-full px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px]"
@@ -197,6 +202,7 @@ export const InboxUploadTab: React.FC<{
                 </span>
                 <select
                   value={sourceKind}
+                  disabled={committing}
                   onChange={(e) => setSourceKind(e.target.value)}
                   className="mt-1 w-full px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px]"
                 >

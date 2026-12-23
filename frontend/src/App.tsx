@@ -1668,8 +1668,13 @@ export const App: React.FC = () => {
                 await refreshData();
               }}
               onRunJob={async (jobName) => {
-                await apiJson(`/api/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST" });
+                const res = await apiJson<{
+                  job_name: string;
+                  status: string;
+                  summary: Record<string, unknown>;
+                }>(`/api/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST" });
                 await refreshData();
+                return res;
               }}
               onRestoreIgnoredInstrument={async (instrumentId) => {
                 await apiJson(`/api/settings/ignored-instruments/${instrumentId}`, {

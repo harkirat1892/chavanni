@@ -5,7 +5,11 @@ import type { components } from "../api/schema";
 import type { Shortfall } from "../lib/api";
 import { eventFormValues, eventEditHint, type EventFormValues } from "../lib/eventEdit";
 import { eventTypePillClass } from "../lib/overview";
-import { eventEditDisabledReason, showsEventAmount } from "../lib/holdingsPanel";
+import {
+  eventEditDisabledReason,
+  hidesEventUnitsAndPrice,
+  showsEventAmount,
+} from "../lib/holdingsPanel";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
 import { accountNameWithOwner } from "../lib/pan";
@@ -192,7 +196,7 @@ export function useHoldingsEvents({
         id: "quantity",
         accessorFn: (r) => Number(r.quantity),
         header: "Units",
-        cell: ({ row }) => row.original.instrument_kind === "fixed_deposit" ? "—" : (
+        cell: ({ row }) => hidesEventUnitsAndPrice(row.original) ? "—" : (
           <span className="inline-flex flex-col items-end">
             <span>{Number(row.original.quantity).toFixed(4)}</span>
             {row.original.statement_note && (
@@ -207,7 +211,7 @@ export function useHoldingsEvents({
         id: "price",
         accessorFn: (r) => Number(r.price),
         header: "Price",
-        cell: ({ row }) => row.original.instrument_kind === "fixed_deposit" ? "—" : (
+        cell: ({ row }) => hidesEventUnitsAndPrice(row.original) ? "—" : (
           <Money value={row.original.price} privacy={privacy} decimals={2} />
         ),
       },

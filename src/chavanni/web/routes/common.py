@@ -187,3 +187,14 @@ def schedule_price_refresh_if_needed(cfg: Config, conn: sqlite3.Connection) -> N
         return
     if import_prices.instruments_needing_prices(conn):
         import_prices.schedule_price_refresh(cfg)
+
+
+def schedule_corporate_action_catchup_if_needed(
+    cfg: Config, conn: sqlite3.Connection, *, import_file_id: int
+) -> None:
+    # Sample mode never downloads exchange data or makes any network request.
+    if cfg.sample_mode or read_active_mode(cfg) == "sample":
+        return
+    import_prices.schedule_corporate_action_catchup(
+        cfg, conn, import_file_id=import_file_id
+    )

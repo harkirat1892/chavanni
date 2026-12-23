@@ -1,4 +1,5 @@
 import type { components } from "../api/schema";
+import { manualFieldPlan } from "./manualEntry";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 
@@ -12,6 +13,13 @@ export function needsCostOrDate(ev: Pick<RecentEventDto, "quality_reasons">): bo
 
 export function isFdSnapshot(ev: Pick<RecentEventDto, "event_type" | "instrument_kind">): boolean {
   return ev.instrument_kind === "fixed_deposit" && ev.event_type === "VALUATION";
+}
+
+/** Whether a row's stored quantity and price are placeholders rather than traded units. */
+export function hidesEventUnitsAndPrice(
+  ev: Pick<RecentEventDto, "event_type" | "instrument_kind">
+): boolean {
+  return manualFieldPlan(ev.instrument_kind ?? "", ev.event_type).mode === "amount";
 }
 
 export function eventEditDisabledReason(

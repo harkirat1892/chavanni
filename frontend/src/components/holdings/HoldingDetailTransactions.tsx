@@ -3,7 +3,13 @@ import React from "react";
 import type { components } from "../../api/schema";
 import { ApiError, type Shortfall } from "../../lib/api";
 import { eventFormValues, type EventEditPayload, type EventFormValues } from "../../lib/eventEdit";
-import { eventEditDisabledReason, isFdSnapshot, needsCostOrDate, showsEventAmount } from "../../lib/holdingsPanel";
+import {
+  eventEditDisabledReason,
+  hidesEventUnitsAndPrice,
+  isFdSnapshot,
+  needsCostOrDate,
+  showsEventAmount,
+} from "../../lib/holdingsPanel";
 import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Money } from "../money/Money";
@@ -149,7 +155,10 @@ export const HoldingDetailTransactions: React.FC<{
                         <td className="num whitespace-nowrap">
                           <span className="inline-flex flex-col items-end">
                             <span>
-                              {detail.holding.kind === "fixed_deposit"
+                              {hidesEventUnitsAndPrice({
+                                instrument_kind: detail.holding.kind,
+                                event_type: ev.event_type,
+                              })
                                 ? "—"
                                 : Number.isFinite(Number(ev.quantity))
                                   ? Number(ev.quantity).toFixed(3)

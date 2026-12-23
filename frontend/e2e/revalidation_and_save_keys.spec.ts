@@ -80,7 +80,7 @@ test("a Commit click during Preview diff is never remembered after a PAN change"
   // Press Preview diff again, then try the button while it reads. It is disabled and says
   // there is nothing to commit yet, with the reason on screen.
   await page.getByRole("button", { name: "Preview diff" }).click();
-  const blocked = page.getByRole("button", { name: "Nothing to commit yet" });
+  const blocked = page.getByRole("button", { name: "Waiting for preview…" });
   await expect(blocked).toBeDisabled();
   await expect(page.getByText("Waiting for the preview to finish.")).toBeVisible();
   await blocked.evaluate((el) => (el as HTMLButtonElement).click());

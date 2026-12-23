@@ -70,8 +70,8 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
         job_name="sync-corporate-actions",
         slug="sync_corporate_actions",
         label="Corporate-action data (NSE & BSE)",
-        description="Daily exchange corporate actions (NSE PR) and BSE-only bhavcopy (opt-in)",
-        default_enabled="false",
+        description="Daily exchange corporate actions (NSE PR) and BSE-only bhavcopy",
+        default_enabled="true",
         default_cron="15 19 * * 1-5",
     ),
     ScheduledJobSpec(

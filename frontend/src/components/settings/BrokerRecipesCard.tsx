@@ -121,7 +121,15 @@ export const BrokerRecipesCard: React.FC<{ onMessage?: (message: string) => void
             Exact-column recipes let supported broker CSV and Excel exports import directly in
             the Inbox. Your own saved column mappings always take priority. User-loaded{" "}
             <span className="font-mono-code">.toml</span> recipes are marked{" "}
-            <strong>Unverified</strong> — always check the preview carefully.
+            <strong>Unverified</strong> — always check the preview carefully.{" "}
+            <a
+              href="https://github.com/shantanugoel/chavanni/blob/main/docs/extending/recipes.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline text-[var(--cv-accent)]"
+            >
+              How to build a recipe
+            </a>
           </p>
         </div>
         <div>

@@ -26,6 +26,12 @@ type PluginPreviewResponse = components["schemas"]["PluginPreviewResponse"];
 type PluginActionResponse = components["schemas"]["PluginActionResponse"];
 type PluginGlobalToggleResponse = components["schemas"]["PluginGlobalToggleResponse"];
 
+export interface JobRunResultPayload {
+  job_name: string;
+  status: string;
+  summary: Record<string, unknown>;
+}
+
 export interface SettingsExtensionsTabProps {
   summary: SettingsSummaryResponse | null;
   sampleMode: boolean;
@@ -34,11 +40,92 @@ export interface SettingsExtensionsTabProps {
     prefs: Record<string, string>,
     confirmBackupSecondDir?: boolean
   ) => Promise<PreferencesUpdateResponse>;
-  onRunJob: (jobName: string) => Promise<void>;
+  onRunJob: (jobName: string) => Promise<JobRunResultPayload | void>;
   onOpenMcpTab: () => void;
   onRefresh?: () => Promise<void>;
   setErrMsg: (msg: string | null) => void;
   setStatusMsg: (msg: string | null) => void;
+}
+
+function formatProposerOutcome(res: JobRunResultPayload | void): {
+  isError: boolean;
+  message: string;
+} {
+  if (!res || !res.summary || typeof res.summary !== "object") {
+    return { isError: false, message: "Built-in corporate-action proposer finished." };
+  }
+  const s = res.summary;
+  if (s.skipped === true) {
+    return {
+      isError: false,
+      message:
+        typeof s.reason === "string" && s.reason
+          ? s.reason
+          : "Built-in corporate-action proposer is off.",
+    };
+  }
+  const scanned = typeof s.feed_rows_scanned === "number" ? s.feed_rows_scanned : 0;
+  const hasCreatedCounts =
+    typeof s.proposals_created === "number" || typeof s.notices_created === "number";
+  const proposals = hasCreatedCounts
+    ? typeof s.proposals_created === "number"
+      ? s.proposals_created
+      : 0
+    : typeof s.proposals_submitted === "number"
+    ? s.proposals_submitted
+    : 0;
+  const notices = hasCreatedCounts
+    ? typeof s.notices_created === "number"
+      ? s.notices_created
+      : 0
+    : typeof s.notices_submitted === "number"
+    ? s.notices_submitted
+    : 0;
+  const alreadyInInbox =
+    (typeof s.proposals_deduplicated === "number" ? s.proposals_deduplicated : 0) +
+    (typeof s.notices_deduplicated === "number" ? s.notices_deduplicated : 0);
+  const syncSkipped = s.sync_skipped === true;
+  const syncOk = s.sync_ok;
+  const syncError = typeof s.sync_error === "string" && s.sync_error ? s.sync_error : null;
+
+  const proposalLabel = `${proposals} proposal${proposals === 1 ? "" : "s"}`;
+  const noticeLabel = `${notices} notice${notices === 1 ? "" : "s"}`;
+  const rowLabel = `${scanned} corporate-action row${scanned === 1 ? "" : "s"}`;
+  const localRowLabel = `${scanned} local corporate-action row${scanned === 1 ? "" : "s"}`;
+  const alreadySuffix = alreadyInInbox > 0 ? ` (${alreadyInInbox} already in Inbox)` : "";
+  const countSentence =
+    proposals > 0 || notices > 0
+      ? `: ${proposalLabel} and ${noticeLabel} added to Inbox${alreadySuffix}.`
+      : alreadyInInbox > 0
+      ? ` — no new corporate actions added (${alreadyInInbox} already in Inbox).`
+      : " — no matching corporate actions found for your holdings.";
+
+  if (syncSkipped) {
+    if (scanned === 0 && proposals === 0 && notices === 0 && alreadyInInbox === 0) {
+      return {
+        isError: false,
+        message:
+          "Corporate-action data sync is off (0 rows scanned). Turn on Corporate-action data sync in Settings → Sync & Backups to fetch NSE/BSE notices.",
+      };
+    }
+    return {
+      isError: false,
+      message: `Corporate-action data sync is off. Scanned ${localRowLabel}${countSentence}`,
+    };
+  }
+
+  if (syncOk === false) {
+    const errPart = syncError ? ` (${syncError})` : "";
+    return {
+      isError: true,
+      message: `Corporate-action sync had an error${errPart}. Scanned ${rowLabel}${countSentence}`,
+    };
+  }
+
+  return {
+    isError: false,
+    message: `Scanned ${rowLabel}${countSentence}`,
+  };
 }
 
 export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
@@ -258,11 +345,19 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
         ...prev,
         [plugin.id]: { ...(res.plugin.settings_values as Record<string, string | number | boolean>) },
       }));
-      setStatusMsg(
-        plugin.enabled
-          ? `Saved ${plugin.name} settings and refreshed Overview card.`
-          : `Saved ${plugin.name} settings.`
-      );
+      if (res.run && !res.run.ok && !res.run.skipped) {
+        setErrMsg(
+          `Saved ${plugin.name} settings, but refreshing the Overview card failed: ${res.run.error ?? "error"}`
+        );
+      } else if (res.run && res.run.ok && !res.run.skipped) {
+        setStatusMsg(`Saved ${plugin.name} settings and refreshed Overview card.`);
+      } else if (!plugin.enabled) {
+        setStatusMsg(`Saved ${plugin.name} settings. Enable the plugin to show its Overview card.`);
+      } else if (!pluginsEnabled) {
+        setStatusMsg(`Saved ${plugin.name} settings. Turn on Plugins to refresh the Overview card.`);
+      } else {
+        setStatusMsg(`Saved ${plugin.name} settings.`);
+      }
       await onRefresh?.();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : `Failed to save ${plugin.name} settings`);
@@ -333,7 +428,15 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
             <p className="text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
               Plugins run offline inside an isolated WebAssembly sandbox with no network,
               filesystem, or secret access. Every plugin starts switched off — preview it on
-              sample data before enabling.
+              sample data before enabling.{" "}
+              <a
+                href="https://github.com/shantanugoel/chavanni/blob/main/docs/extending/wasm-plugins.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline text-[var(--cv-accent)]"
+              >
+                How to build a plugin
+              </a>
             </p>
           </div>
           <div data-testid="plugins-global-toggle">
@@ -753,7 +856,7 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
             <div className="font-semibold text-[var(--cv-ink)]">{coverage.summary_text}</div>
             <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
               Core exchange data sync is{" "}
-              <strong>{coverage.sync_enabled ? "enabled" : "off (opt-in)"}</strong> in{" "}
+              <strong>{coverage.sync_enabled ? "enabled" : "off"}</strong> in{" "}
               <strong>Settings → Sync &amp; Backups</strong>.
             </div>
           </div>
@@ -775,10 +878,13 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
               setErrMsg(null);
               setStatusMsg(null);
               try {
-                await onRunJob("propose-corporate-actions");
-                setStatusMsg(
-                  "Built-in corporate-action proposer finished. Check Inbox → Review for any new proposals."
-                );
+                const res = await onRunJob("propose-corporate-actions");
+                const outcome = formatProposerOutcome(res);
+                if (outcome.isError) {
+                  setErrMsg(outcome.message);
+                } else {
+                  setStatusMsg(outcome.message);
+                }
               } catch (err) {
                 setErrMsg(err instanceof Error ? err.message : "Proposer run failed");
               } finally {

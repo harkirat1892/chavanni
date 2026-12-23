@@ -190,7 +190,7 @@ test("Commit is inactive while typing a PAN re-previews, then commits on a click
   // commit yet and the page says why until the preview it would commit is current.
   await page.keyboard.press("Tab");
   await expect(page.getByText("Waiting for the preview to finish.")).toBeVisible();
-  const blocked = page.getByRole("button", { name: "Nothing to commit yet" });
+  const blocked = page.getByRole("button", { name: "Waiting for preview…" });
   await expect(blocked).toBeDisabled();
   const commit = page.getByRole("button", { name: /Commit 1 transaction/ });
   await expect(commit).toBeEnabled();

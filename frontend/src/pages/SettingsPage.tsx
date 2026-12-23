@@ -73,7 +73,11 @@ export interface SettingsPageProps {
   onSaveSecret: (name: string, value: string) => Promise<void>;
   onDeleteSecret: (name: string) => Promise<void>;
   onUpdateSchedule: (jobName: string, enabled: boolean, cron: string) => Promise<void>;
-  onRunJob: (jobName: string) => Promise<void>;
+  onRunJob: (jobName: string) => Promise<{
+    job_name: string;
+    status: string;
+    summary: Record<string, unknown>;
+  } | void>;
   onRestoreIgnoredInstrument: (instrumentId: number) => Promise<void>;
   onRunBackup: () => Promise<void>;
   onResetNotes: () => Promise<void>;

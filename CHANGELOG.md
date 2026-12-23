@@ -15,6 +15,13 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Connected apps REST API**, opt-in CAS auto-apply, and the `apps/imap-cas` email-to-Chavanni companion app.
 - **Pulley64 WASM plugin sandbox** under **Settings → Extensions**, with demo Asset Drift and Goal Projection plugins and `chavanni ext` CLI tooling.
 
+### Fixed
+- Statement previews no longer say a balance "removes" units when it is already counted.
+- A share first seen in the NSE price list takes its full name from the next statement or CSV that gives one.
+- **Reconcile** points out a broker marked as settling outside Chavanni whose units the person's only demat statement may already include.
+- A CSV whose damaged quotation marks join the last heading to the next row is refused instead of losing that row.
+- Credits between a person's own demats: "Skip" is no longer suggested after an earlier debit with contradictory words, and the question says when **Add** keeps the recorded cost.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

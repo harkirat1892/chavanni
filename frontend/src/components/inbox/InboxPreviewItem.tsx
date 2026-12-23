@@ -33,6 +33,7 @@ export const InboxPreviewItem: React.FC<{
   previewWithMapping?: InboxImportState["previewWithMapping"];
   previewWithRecipe?: InboxImportState["previewWithRecipe"];
   previewBusy?: boolean;
+  commitBusy?: boolean;
 }> = ({
   item,
   privacy,
@@ -42,6 +43,7 @@ export const InboxPreviewItem: React.FC<{
   previewWithMapping,
   previewWithRecipe,
   previewBusy,
+  commitBusy = false,
 }) => {
   const [mappingOpen, setMappingOpen] = useState(false);
   const prev = item.preview;
@@ -422,6 +424,7 @@ export const InboxPreviewItem: React.FC<{
                                       <div className="text-[var(--cv-warning)]">{g.reason}</div>
                                       <select
                                         aria-label={`Depository answer for ${g.instrument_name} ${g.pan ? maskPan(g.pan) : ""}`}
+                                        disabled={commitBusy}
                                         value={item.depositoryAnswers[g.group_key] || ""}
                                         onChange={(e) =>
                                           setAnswers(item.id, {
@@ -435,7 +438,9 @@ export const InboxPreviewItem: React.FC<{
                                           {g.question_kind === "bonus"
                                             ? "Add as bonus (cost ₹0)"
                                             : g.question_kind === "credit"
-                                            ? "Add as transfer in (cost unknown)"
+                                            ? g.add_keeps_cost
+                                              ? "Add as transfer in (keeps its recorded cost)"
+                                              : "Add as transfer in (cost unknown)"
                                             : g.question_kind === "market_sale"
                                             ? "Add as a sale (price unknown)"
                                             : "Add as transfer out"}
@@ -573,6 +578,7 @@ export const InboxPreviewItem: React.FC<{
                                             {d.status === "conflict" && (
                                               <select
                                                 aria-label={`Conflict resolution for row ${rowIdx}`}
+                                                disabled={commitBusy}
                                                 value={item.conflictResolutions[rowIdx] || "skip"}
                                                 onChange={(e) =>
                                                   setAnswers(item.id, {
