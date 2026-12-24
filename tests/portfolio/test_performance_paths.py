@@ -350,3 +350,134 @@ def test_instrument_effective_kind_is_cached_and_event_facts_matches_full(
                 assert got == acquisition_facts(ev.event_type, ev.detail, ev.amount, ev.fees)
 
 
+def test_look_through_reuses_holdings_and_skips_xirr_for_per_pan_recomputation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from chavanni.core.analytics import lookthrough as lt_mod
+    from chavanni.core.analytics import returns as returns_mod
+    from chavanni.core.ledger.engine import compute_holdings
+
+    _, ledger = _seeded(tmp_path)
+    rep = replay_lots(ledger)
+    holdings = compute_holdings(ledger, rep, pan=None, bucket="all")
+
+    # Multi-PAN demo ledger: per-PAN recomputation must skip XIRR.
+    xirr_calls = 0
+    orig_xirr = returns_mod.xirr_for_instrument
+
+    def _count_xirr(*args, **kwargs):
+        nonlocal xirr_calls
+        xirr_calls += 1
+        return orig_xirr(*args, **kwargs)
+
+    monkeypatch.setattr(returns_mod, "xirr_for_instrument", _count_xirr)
+    report = lt_mod.compute_look_through(
+        ledger, pan=None, bucket="all", holdings_list=holdings, replay=rep
+    )
+    assert report.coverage_pct is not None or report.total_value is None
+    assert xirr_calls == 0
+
+    # Single-PAN family where every account belongs to that PAN: must not call compute_holdings.
+    from dataclasses import replace
+
+    only_pan = next(iter(ledger.pans))
+    single_pan_ledger = replace(
+        ledger,
+        pans={only_pan: ledger.pans[only_pan]},
+        accounts={
+            aid: replace(acc, owner_pan=only_pan)
+            for aid, acc in ledger.accounts.items()
+        },
+        memo={},
+    )
+    single_rep = replay_lots(single_pan_ledger)
+    single_holdings = compute_holdings(single_pan_ledger, single_rep, pan=None, bucket="all")
+
+    holdings_calls = 0
+    orig_holdings = lt_mod.compute_holdings
+
+    def _count_holdings(*args, **kwargs):
+        nonlocal holdings_calls
+        holdings_calls += 1
+        return orig_holdings(*args, **kwargs)
+
+    monkeypatch.setattr(lt_mod, "compute_holdings", _count_holdings)
+    lt_mod.compute_look_through(
+        single_pan_ledger, pan=None, bucket="all", holdings_list=single_holdings, replay=single_rep
+    )
+    assert holdings_calls == 0
+
+
+def test_batched_hash_query_matches_row_by_row_sha256(tmp_path: Path) -> None:
+    import hashlib
+
+    from chavanni.core.ledger.cache import _hash_query
+
+    cfg, _ = _seeded(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        fast = hashlib.sha256()
+        _hash_query(fast, conn, "prices", 'SELECT * FROM "prices" ORDER BY rowid', ())
+
+        ref = hashlib.sha256()
+        ref.update(b"prices\x00")
+        for row in conn.execute('SELECT * FROM "prices" ORDER BY rowid'):
+            ref.update(repr(tuple(row)).encode("utf-8", "backslashreplace"))
+            ref.update(b"\x1e")
+        ref.update(b"\x1f")
+
+        assert fast.digest() == ref.digest()
+    finally:
+        conn.close()
+
+
+def test_open_lot_term_cache_matches_classify_disposal(tmp_path: Path) -> None:
+    from chavanni.core.ledger.engine import open_lot_tax_context, scheme_class_on
+    from chavanni.core.tax.rules import classify_disposal, open_lot_term
+
+    _, ledger = _seeded(tmp_path)
+    rep = replay_lots(ledger)
+    for lot in rep.open_lots:
+        cls1 = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
+        cls2 = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
+        assert cls1 is cls2
+        pt = price_on(ledger, lot.instrument_id, ledger.as_of)
+        price = pt.price if pt is not None else None
+        decision, _note, _cls = open_lot_tax_context(ledger, lot, price=price)
+        inst = ledger.instruments[lot.instrument_id]
+        if lot.acquired_known and inst.effective_kind != "nps":
+            expected = open_lot_term(
+                kind=inst.effective_kind,
+                scheme_basis=cls1.basis,
+                acq_date=lot.acq_date,
+                on_date=ledger.as_of,
+                split_date=lot.split_date,
+                market_value=lot.remaining_units * price if price is not None else None,
+                cost=lot.cost_with_fees if lot.cost_known else None,
+                guessed=cls1.guessed,
+                in_demat=(
+                    ledger.accounts.get(lot.account_id).kind in ("demat", "broker")
+                    if ledger.accounts.get(lot.account_id) is not None
+                    else None
+                ),
+            )
+            if decision is not None and expected is not None:
+                assert decision == expected
+                if lot.split_date is None and not cls1.guessed:
+                    direct = classify_disposal(
+                        kind=inst.effective_kind,
+                        scheme_basis=cls1.basis,
+                        acq_date=lot.acq_date,
+                        sell_date=ledger.as_of,
+                        sell_event_type="SELL",
+                        lot_event_type="BUY",
+                        in_demat=(
+                            ledger.accounts.get(lot.account_id).kind in ("demat", "broker")
+                            if ledger.accounts.get(lot.account_id) is not None
+                            else None
+                        ),
+                    )
+                    assert decision == direct
+
+
+

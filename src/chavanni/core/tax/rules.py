@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Context, Decimal
+from functools import lru_cache
 
 from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import SgbDetails
@@ -1566,6 +1567,31 @@ def classify_disposal(
         loss_not_set_off=loss_not_set_off,
     )
 
+@lru_cache(maxsize=4096)
+def _classify_open_lot_disposal(
+    kind: str,
+    scheme_basis: str,
+    acq_date: date,
+    on_date: date,
+    split_date: date | None,
+    gain: bool | None,
+    guessed: bool,
+    in_demat: bool | None,
+) -> TaxRuleDecision | None:
+    return classify_disposal(
+        kind=kind,
+        scheme_basis=scheme_basis,
+        acq_date=acq_date,
+        sell_date=on_date,
+        sell_event_type="SELL",
+        lot_event_type="BUY",
+        split_date=split_date,
+        gain=gain,
+        guessed=guessed,
+        in_demat=in_demat,
+    )
+
+
 def open_lot_term(
     *,
     kind: str,
@@ -1597,17 +1623,15 @@ def open_lot_term(
         gain = lot_is_gain(sale=market_value, sell_costs=Decimal(0), cost=cost)
     elif guessed and market_value is not None and cost is not None:
         gain = lot_is_gain(sale=market_value, sell_costs=Decimal(0), cost=cost)
-    return classify_disposal(
-        kind=kind,
-        scheme_basis=scheme_basis,
-        acq_date=acq_date,
-        sell_date=on_date,
-        sell_event_type="SELL",
-        lot_event_type="BUY",
-        split_date=split_date,
-        gain=gain,
-        guessed=guessed,
-        in_demat=in_demat,
+    return _classify_open_lot_disposal(
+        kind,
+        scheme_basis,
+        acq_date,
+        on_date,
+        split_date,
+        gain,
+        guessed,
+        in_demat,
     )
 
 

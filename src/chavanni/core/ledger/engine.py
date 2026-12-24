@@ -622,6 +622,16 @@ def load_ledger(
         if r["event_type"] == "REVERSAL" and r["related_event_id"] is not None:
             reversed_ids.add(int(r["related_event_id"]))
 
+    date_cache: dict[str, date] = {}
+
+    def _parse_date(iso: str) -> date:
+        cached = date_cache.get(iso)
+        if cached is None:
+            cached = date.fromisoformat(iso)
+            date_cache[iso] = cached
+        return cached
+
+    loaded_canon = {iid: _canon(iid) for iid in loaded_ids}
     live_events: list[LedgerEvent] = []
     for r in raw_events:
         if r["event_type"] == "REVERSAL":
@@ -634,9 +644,9 @@ def load_ledger(
                 id=r["id"],
                 event_type=r["event_type"],
                 account_id=r["account_id"],
-                instrument_id=_canon(stored_iid),
-                trade_date=date.fromisoformat(r["trade_date"]),
-                settle_date=date.fromisoformat(r["settle_date"]) if r["settle_date"] else None,
+                instrument_id=loaded_canon.get(stored_iid) or _canon(stored_iid),
+                trade_date=_parse_date(r["trade_date"]),
+                settle_date=_parse_date(r["settle_date"]) if r["settle_date"] else None,
                 quantity=Decimal(r["quantity"]),
                 price=Decimal(r["price"]),
                 amount=Decimal(r["amount"]),
@@ -955,45 +965,71 @@ def load_ledger(
 
     # Prices: old and new instruments are one share. When both have a price on one day the
     # survivor's price wins; otherwise the newest linked instrument with a price that day is used.
-    raw_price_series: dict[int, dict[date, dict[int, list[PricePoint]]]] = defaultdict(
-        lambda: defaultdict(lambda: defaultdict(list))
-    )
-    if price_ids:
-        price_where_sql = f" AND instrument_id IN ({','.join('?' for _ in price_ids)})"
-        for r in conn.execute(
-            f"""
-            SELECT * FROM prices WHERE as_of <= ?{price_where_sql}
-            ORDER BY instrument_id ASC, as_of ASC,
-                     CASE source
-                         WHEN 'amfi_nav' THEN 3
-                         WHEN 'nse_bhavcopy' THEN 3
-                         WHEN 'bse_bhavcopy' THEN 3
-                         WHEN 'protean_nps_nav' THEN 3
-                         WHEN 'mfapi_nifty50_tri' THEN 2
-                         ELSE 1
-                     END ASC,
-                     source ASC
-            """,
-            (as_of_iso, *price_ids),
-        ):
-            stored_iid = int(r["instrument_id"])
-            canon = _canon(stored_iid)
-            raw_price_series[canon][date.fromisoformat(r["as_of"])][stored_iid].append(
-                PricePoint(
-                    instrument_id=canon,
-                    as_of=date.fromisoformat(r["as_of"]),
-                    source=r["source"],
-                    price=Decimal(r["price"]),
-                    prev_close=Decimal(r["prev_close"]) if r["prev_close"] is not None else None,
-                    currency=r["currency"],
-                )
-            )
     prices_by_inst: dict[int, list[PricePoint]] = defaultdict(list)
-    for canon, by_date in raw_price_series.items():
-        for day in sorted(by_date):
-            by_stored = by_date[day]
-            chosen_stored = canon if canon in by_stored else max(by_stored)
-            prices_by_inst[canon].extend(by_stored[chosen_stored])
+    if price_ids:
+        price_canon = {iid: _canon(iid) for iid in price_ids}
+        canon_counts: dict[int, int] = defaultdict(int)
+        for iid in price_ids:
+            canon_counts[price_canon[iid]] += 1
+        linked_canons = {c for c, cnt in canon_counts.items() if cnt > 1}
+        raw_linked_series: dict[int, dict[date, dict[int, list[PricePoint]]]] = defaultdict(
+            lambda: defaultdict(lambda: defaultdict(list))
+        )
+        price_where_sql = f" AND instrument_id IN ({','.join('?' for _ in price_ids)})"
+        price_cur = conn.cursor()
+        price_cur.row_factory = None
+        try:
+            price_cur.execute(
+                f"""
+                SELECT instrument_id, as_of, source, price, prev_close, currency
+                FROM prices WHERE as_of <= ?{price_where_sql}
+                ORDER BY instrument_id ASC, as_of ASC,
+                         CASE source
+                             WHEN 'amfi_nav' THEN 3
+                             WHEN 'nse_bhavcopy' THEN 3
+                             WHEN 'bse_bhavcopy' THEN 3
+                             WHEN 'protean_nps_nav' THEN 3
+                             WHEN 'mfapi_nifty50_tri' THEN 2
+                             ELSE 1
+                         END ASC,
+                         source ASC
+                """,
+                (as_of_iso, *price_ids),
+            )
+            _Decimal = Decimal
+            _PricePoint = PricePoint
+            _fromiso = date.fromisoformat
+            while True:
+                batch = price_cur.fetchmany(8192)
+                if not batch:
+                    break
+                for stored_iid_raw, as_of_s, source, price_s, prev_close_s, currency in batch:
+                    stored_iid = int(stored_iid_raw)
+                    canon = price_canon[stored_iid]
+                    day = date_cache.get(as_of_s)
+                    if day is None:
+                        day = _fromiso(as_of_s)
+                        date_cache[as_of_s] = day
+                    pt = _PricePoint(
+                        instrument_id=canon,
+                        as_of=day,
+                        source=source,
+                        price=_Decimal(price_s),
+                        prev_close=_Decimal(prev_close_s) if prev_close_s is not None else None,
+                        currency=currency,
+                    )
+                    if canon in linked_canons:
+                        raw_linked_series[canon][day][stored_iid].append(pt)
+                    else:
+                        prices_by_inst[canon].append(pt)
+        finally:
+            price_cur.close()
+        for canon, by_date in raw_linked_series.items():
+            target = prices_by_inst[canon]
+            for day in sorted(by_date):
+                by_stored = by_date[day]
+                chosen_stored = canon if canon in by_stored else max(by_stored)
+                target.extend(by_stored[chosen_stored])
 
     # SGB exchange prices are published dirty (accrued coupon included). Clean them in one place
     # when loaded for use, using the ISIN tranche table or later-entered user details, so stored
@@ -9439,11 +9475,19 @@ def scheme_class_on(ledger: Ledger, instrument_id: int, on_date: date) -> ClassD
     name) by `chavanni.core.tax.fund_class`, which is the only place that decides.
     See docs/tax-rules.md#equity-oriented-fund and docs/tax-rules.md#section-50aa-specified-mutual-fund.
     """
+    key = ("scheme_class_on", instrument_id, on_date)
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
     for row in reversed(ledger.scheme_classes.get(instrument_id, ())):
         if row.effective_from <= on_date and (row.effective_to is None or on_date <= row.effective_to):
-            return ClassDecision(row.basis, SOURCE_USER)
+            res = ClassDecision(row.basis, SOURCE_USER)
+            ledger.memo[key] = res
+            return res
     auto = automatic_fund_class(ledger, instrument_id)
-    return ClassDecision(auto.basis_on(on_date), auto.source_on(on_date))
+    res = ClassDecision(auto.basis_on(on_date), auto.source_on(on_date))
+    ledger.memo[key] = res
+    return res
 
 
 def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
@@ -9615,6 +9659,7 @@ def compute_holdings(
     *,
     pan: str | None = None,
     bucket: str | None = None,
+    include_xirr: bool = True,
 ) -> list[HoldingSummary]:
     """Aggregate open lots and cash balances into per-instrument holdings."""
     from chavanni.core.analytics.returns import (
@@ -9669,8 +9714,10 @@ def compute_holdings(
             whole_units=inst.effective_kind in BONUS_WHOLE_UNIT_KINDS,
         ) if pending_units > ZERO else None
 
-        own_left = xirr_left_out_reasons_for_instrument(
-            ledger, inst_id, rep, pan=pan
+        own_left = (
+            xirr_left_out_reasons_for_instrument(ledger, inst_id, rep, pan=pan)
+            if include_xirr
+            else ()
         )
         if inst_id in cash_by_inst:
             states = cash_by_inst[inst_id]
@@ -9688,7 +9735,7 @@ def compute_holdings(
             )
             xirr_res = (
                 XirrResult(rate_pct=None, annualised=True)
-                if own_left
+                if (not include_xirr or own_left)
                 else xirr_for_instrument(ledger, inst_id, pan=pan, current_value=total_val)
             )
             missing_deposit_principal = inst.kind == FIXED_DEPOSIT_KIND and not summary_deposit and any(
@@ -9988,7 +10035,7 @@ def compute_holdings(
         # known price for every sale (`returns_left_out`).
         xirr_res = (
             xirr_for_instrument(ledger, inst_id, pan=pan, current_value=market_val)
-            if market_val is not None and not own_left
+            if include_xirr and market_val is not None and not own_left
             else None
         )
 

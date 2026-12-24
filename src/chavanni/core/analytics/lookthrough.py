@@ -1296,17 +1296,27 @@ def _compute_look_through(
         holdings_list = compute_holdings(ledger, rep, pan=pan, bucket=bucket)
 
     if pan is None and ledger.pans:
-        if rep is None:
-            rep = replay_lots(ledger)
-        analyses = [
-            _analyze_base(
-                ledger,
-                compute_holdings(ledger, rep, pan=p, bucket=bucket),
-                staleness_days=staleness_days,
-            )
-            for p in sorted(ledger.pans)
-        ]
-        base = _merge_analyses(analyses)
+        only_pan = next(iter(ledger.pans)) if len(ledger.pans) == 1 else None
+        if only_pan is not None and all(
+            acc.owner_pan == only_pan for acc in ledger.accounts.values()
+        ):
+            # Single-PAN family where every account belongs to that PAN: reuse holdings_list
+            # instead of recomputing all holdings (and XIRR) a second time.
+            base = _analyze_base(ledger, holdings_list, staleness_days=staleness_days)
+        else:
+            if rep is None:
+                rep = replay_lots(ledger)
+            analyses = [
+                _analyze_base(
+                    ledger,
+                    compute_holdings(
+                        ledger, rep, pan=p, bucket=bucket, include_xirr=False
+                    ),
+                    staleness_days=staleness_days,
+                )
+                for p in sorted(ledger.pans)
+            ]
+            base = _merge_analyses(analyses)
     else:
         base = _analyze_base(ledger, holdings_list, staleness_days=staleness_days)
 

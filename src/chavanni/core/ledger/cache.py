@@ -65,9 +65,18 @@ def _hash_query(
 ) -> None:
     h.update(table.encode("utf-8"))
     h.update(b"\x00")
-    for row in conn.execute(sql, params):
-        h.update(repr(tuple(row)).encode("utf-8", "backslashreplace"))
-        h.update(b"\x1e")
+    cur = conn.cursor()
+    cur.row_factory = None
+    try:
+        cur.execute(sql, params)
+        while True:
+            rows = cur.fetchmany(4096)
+            if not rows:
+                break
+            chunk = "\x1e".join(map(repr, rows)) + "\x1e"
+            h.update(chunk.encode("utf-8", "backslashreplace"))
+    finally:
+        cur.close()
     h.update(b"\x1f")
 
 
