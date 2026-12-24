@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import (
     APIRouter,
@@ -123,7 +123,9 @@ from chavanni.web.routes.common import (
     DbDep,
     RealDbDep,
     get_config,
+    get_ledger_cache,
     get_real_config,
+    table_stamp,
 )
 from chavanni.web.schemas import (
     AccountLinkResponse,
@@ -183,6 +185,34 @@ def _token_pans(conn: sqlite3.Connection, pan_id_list: list[str] | None) -> list
     ]
 
 
+def _cached_corporate_action_coverage(
+    request: Request, conn: sqlite3.Connection
+) -> dict[str, Any]:
+    """Reuse the cached ledger and replay instead of replaying the ledger on every settings hit."""
+    ledger_cache = get_ledger_cache(request)
+    today = today_ist()
+    ledger = ledger_cache.get(today)
+
+    def key_fn():
+        return (
+            "corporate_action_coverage",
+            today.isoformat(),
+            table_stamp(conn, ("app_settings", "job_runs", "nse_bhavcopy_isins")),
+        )
+
+    return ledger_cache.derived(
+        ledger,
+        key_fn(),
+        lambda: corporate_action_coverage(
+            conn,
+            as_of=today,
+            ledger=ledger,
+            replay=ledger_cache.replay(ledger),
+        ),
+        key_check=key_fn,
+    )
+
+
 @router.get("/api/settings/summary", response_model=SettingsSummaryResponse, tags=["settings"])
 def get_settings_summary(request: Request, conn: DbDep) -> SettingsSummaryResponse:
     cfg = get_config(request)
@@ -229,7 +259,9 @@ def get_settings_summary(request: Request, conn: DbDep) -> SettingsSummaryRespon
         raw_statements_size_bytes=raw_size,
         resolved_inbox_files_count=count_resolved_inbox_files(conn),
         second_backup=SecondBackupFolderDto(**second),
-        corporate_action_coverage=CorporateActionCoverageDto(**corporate_action_coverage(conn)),
+        corporate_action_coverage=CorporateActionCoverageDto(
+            **_cached_corporate_action_coverage(request, conn)
+        ),
     )
 
 
@@ -292,7 +324,9 @@ def get_corporate_action_feed_api(
         rows=[CorporateActionFeedRowDto(**dict(r)) for r in rows],
         total_count=total,
         truncated=total > len(rows),
-        coverage=CorporateActionCoverageDto(**corporate_action_coverage(conn)),
+        coverage=CorporateActionCoverageDto(
+            **_cached_corporate_action_coverage(request, conn)
+        ),
     )
 
 

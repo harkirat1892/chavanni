@@ -2298,6 +2298,20 @@ def reconcile_row_quality(
     return exact_quality(note="Statement units match the ledger.")
 
 
+def _open_lots_by_instrument(ledger, rep) -> dict[int, list]:
+    """Index positive open lots by instrument so per-holding quality checks avoid full scans."""
+    key = ("quality_open_lots_by_inst", id(rep))
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
+    by_inst: dict[int, list] = {}
+    for lot in rep.open_lots:
+        if lot.remaining_units > _ZERO:
+            by_inst.setdefault(lot.instrument_id, []).append(lot)
+    ledger.memo[key] = by_inst
+    return by_inst
+
+
 def folio_broker_overlaps(ledger, rep, instrument_id: int) -> list[tuple[int, str]]:
     """Broker/demat + fund folio holdings of one fund that may be the same units (issue #138)."""
     from chavanni.core.ledger.account_links import account_links, account_role
@@ -2305,9 +2319,7 @@ def folio_broker_overlaps(ledger, rep, instrument_id: int) -> list[tuple[int, st
     links = account_links(ledger)
     folios: dict[str, set[int]] = {}
     depository: dict[str, set[int]] = {}
-    for lot in rep.open_lots:
-        if lot.instrument_id != instrument_id or lot.remaining_units <= _ZERO:
-            continue
+    for lot in _open_lots_by_instrument(ledger, rep).get(instrument_id, ()):
         acc = ledger.accounts.get(lot.account_id)
         if acc is None or not acc.owner_pan:
             continue
@@ -2374,10 +2386,8 @@ def holding_quality(
 
     lots = [
         lot
-        for lot in rep.open_lots
-        if lot.instrument_id == h.instrument_id
-        and lot.remaining_units > _ZERO
-        and (not pan or lot.owner_pan == pan)
+        for lot in _open_lots_by_instrument(ledger, rep).get(h.instrument_id, ())
+        if not pan or lot.owner_pan == pan
     ]
     # Bonus units that are due but not credited yet have no lot, but their cost and any
     # bonus-stripping adjustment already count in this holding (#62).

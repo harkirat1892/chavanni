@@ -23,7 +23,7 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.ca_ratios import match_price_ratio
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.isin_history import clean_isin, instrument_group_ids, valid_isin_format
-from chavanni.core.ledger.models import ZERO
+from chavanni.core.ledger.models import ZERO, Ledger, ReplayResult
 
 BSE_BHAVCOPY_URL = (
     "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{ymd}_F_0000.CSV"
@@ -141,10 +141,13 @@ def held_equity_instruments(
     *,
     as_of: date | None = None,
     allowed_pans: set[str] | None = None,
+    ledger: Ledger | None = None,
+    replay: ReplayResult | None = None,
 ) -> list[HeldEquitySummary]:
     """Replayed positive equity/ETF holdings (including manual holdings with owner_pan=None)."""
-    ledger = load_ledger(conn, as_of=as_of or today_ist())
-    rep = replay_lots(ledger)
+    if ledger is None:
+        ledger = load_ledger(conn, as_of=as_of or today_ist())
+    rep = replay if replay is not None else replay_lots(ledger)
     units_by_inst: dict[int, Decimal] = {}
     for (aid, inst_id), open_u in rep.units_by_acc_inst.items():
         if open_u <= ZERO:

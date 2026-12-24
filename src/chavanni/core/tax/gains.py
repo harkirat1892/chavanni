@@ -4652,7 +4652,11 @@ def tax_harvesting(
 
 
 def has_approaching_ltcg_lot(
-    ledger: Ledger, *, pan: str | None = None, within_days: int = 30
+    ledger: Ledger,
+    *,
+    pan: str | None = None,
+    within_days: int = 30,
+    replay: ReplayResult | None = None,
 ) -> list[tuple[str, int, date, str | None]]:
     """Return `(name, days, date, note)` for lots crossing the 12-month equity LTCG boundary within
     `within_days`. `note` is the "not verified" line when the date rests on a reading nothing settles
@@ -4662,7 +4666,7 @@ def has_approaching_ltcg_lot(
     went through a split it depends on whether the lot is at a gain, so one with no price or an
     unknown cost is left out: its term is unknown.
     """
-    rep = replay_lots(ledger)
+    rep = replay if replay is not None else replay_lots(ledger)
     hits: list[tuple[str, int, date, str | None]] = []
     for lot in rep.open_lots:
         if pan and lot.owner_pan != pan:

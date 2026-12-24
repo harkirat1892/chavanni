@@ -155,6 +155,10 @@ def _uncertain_merged_holdings(
     old fund could be that one, so only the merged holding is left out of XIRR (with a reason);
     no other holding is ever left out and no old fund is guessed by date or amount.
     """
+    key = ("uncertain_merged_holdings", cutoff, pan)
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
     from chavanni.core.ledger.moves import FUND_MERGER_MATCH_DAYS
 
     matched_in = {
@@ -172,6 +176,7 @@ def _uncertain_merged_holdings(
         and event_facts(ledger, ev).cost_known
     ]
     if not incoming:
+        ledger.memo[key] = set()
         return set()
     accounts = ledger.accounts
     out: set[int] = set()
@@ -206,6 +211,7 @@ def _uncertain_merged_holdings(
             break
         if candidate:
             out.add(int(in_ev.instrument_id))
+    ledger.memo[key] = out
     return out
 
 
@@ -456,6 +462,77 @@ def _event_scope_reason_codes(
     return codes
 
 
+def _events_by_id(ledger: Ledger) -> dict[int, LedgerEvent]:
+    idx = ledger.memo.get("events_by_id")
+    if idx is None:
+        idx = {ev.id: ev for ev in ledger.events}
+        ledger.memo["events_by_id"] = idx
+    return idx
+
+
+def _event_instruments(ledger: Ledger, cutoff: date) -> set[int]:
+    key = ("event_instruments", cutoff)
+    idx = ledger.memo.get(key)
+    if idx is None:
+        idx = {ev.instrument_id for ev in ledger.events if ev.trade_date <= cutoff}
+        ledger.memo[key] = idx
+    return idx
+
+
+def _nps_groups_for(ledger: Ledger, cutoff: date) -> dict[str, list[LedgerEvent]]:
+    key = ("nps_groups", cutoff)
+    idx = ledger.memo.get(key)
+    if idx is None:
+        groups: dict[str, list[LedgerEvent]] = defaultdict(list)
+        for ev in ledger.events:
+            if ev.trade_date > cutoff:
+                continue
+            inst = ledger.instruments.get(ev.instrument_id)
+            if inst is None or inst.kind != "nps":
+                continue
+            detail = ev.detail if isinstance(ev.detail, dict) else {}
+            if detail.get("nps_scheme_change") and detail.get("change_id"):
+                groups[str(detail["change_id"])].append(ev)
+        idx = dict(groups)
+        ledger.memo[key] = idx
+    return idx
+
+
+def _replay_inst_indices(
+    ledger: Ledger, replay: ReplayResult
+) -> tuple[
+    dict[int, list[OpenLot]],
+    dict[int, list[ClosedLotMatch]],
+    dict[int, list],
+    dict[int, list[tuple[int, int, object]]],
+]:
+    """Per-instrument views over `replay` collections so single-instrument scopes avoid full scans."""
+    key = ("replay_inst_indices", id(replay))
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
+    open_by_inst: dict[int, list[OpenLot]] = defaultdict(list)
+    for lot in replay.open_lots:
+        open_by_inst[lot.instrument_id].append(lot)
+    closed_by_inst: dict[int, list[ClosedLotMatch]] = defaultdict(list)
+    for m in replay.closed_matches:
+        closed_by_inst[m.instrument_id].append(m)
+    unmatched_by_inst: dict[int, list] = defaultdict(list)
+    for ud in replay.unmatched_disposals:
+        unmatched_by_inst[ud.instrument_id].append(ud)
+    cash_by_inst: dict[int, list[tuple[int, int, object]]] = defaultdict(list)
+    for (acc_id, inst_id), state in replay.cash_balances.items():
+        cash_by_inst[inst_id].append((acc_id, inst_id, state))
+    result = (
+        dict(open_by_inst),
+        dict(closed_by_inst),
+        dict(unmatched_by_inst),
+        dict(cash_by_inst),
+    )
+    ledger.memo[key] = result
+    return result
+
+
 def _scope_return_reasons(
     ledger: Ledger,
     replay: ReplayResult,
@@ -471,8 +548,23 @@ def _scope_return_reasons(
     A merger pair is internal only when both funds are in the counted scope and neither has a
     reason of its own; otherwise the rows keep main's unknown-cost behaviour.
     """
+    # When scoped to one instrument, `instrument_ok` ignores `bucket`, so share the cache key.
+    scope_bucket = None if only_instrument is not None else bucket
+    cache_key = (
+        "scope_return_reasons",
+        id(replay),
+        cutoff,
+        pan,
+        scope_bucket,
+        only_instrument,
+        twr,
+    )
+    cached = ledger.memo.get(cache_key)
+    if cached is not None:
+        return cached
+
     moves = _matched_moves_for(ledger, cutoff)
-    events_by_id = {ev.id: ev for ev in ledger.events}
+    events_by_id = _events_by_id(ledger)
 
     def instrument_ok(iid: int) -> bool:
         if only_instrument is not None:
@@ -510,16 +602,7 @@ def _scope_return_reasons(
     own_event_ids: set[int] = set()
     merger_pairs: list[tuple[object, LedgerEvent, LedgerEvent]] = []
     pair_event_ids: set[int] = set()
-    nps_groups: dict[str, list[LedgerEvent]] = defaultdict(list)
-    for ev in ledger.events:
-        if ev.trade_date > cutoff:
-            continue
-        inst = ledger.instruments.get(ev.instrument_id)
-        if inst is None or inst.kind != "nps":
-            continue
-        detail = ev.detail if isinstance(ev.detail, dict) else {}
-        if detail.get("nps_scheme_change") and detail.get("change_id"):
-            nps_groups[str(detail["change_id"])].append(ev)
+    nps_groups = _nps_groups_for(ledger, cutoff)
     nps_group_events: set[int] = set()
     nps_partial_instruments: set[int] = set()
     nps_internal_ids: set[int] = set()
@@ -565,7 +648,12 @@ def _scope_return_reasons(
     if not twr:
         for iid in nps_partial_instruments:
             base[iid].add(NPS_SCHEME_CHANGE)
-    for ev in ledger.events:
+    scoped_events = (
+        _events_for_instrument(ledger, only_instrument)
+        if only_instrument is not None
+        else ledger.events
+    )
+    for ev in scoped_events:
         if (
             ev.id in own_event_ids
             or ev.id in pair_event_ids
@@ -583,7 +671,20 @@ def _scope_return_reasons(
         for merged_id in uncertain_merged:
             if instrument_ok(merged_id):
                 base[merged_id].add(CORPORATE_ACTION_SIDE)
-    for m in replay.closed_matches:
+    if only_instrument is not None:
+        open_by_inst, closed_by_inst, unmatched_by_inst, cash_by_inst = _replay_inst_indices(
+            ledger, replay
+        )
+        closed_iter = closed_by_inst.get(only_instrument, ())
+        unmatched_iter = unmatched_by_inst.get(only_instrument, ())
+        open_iter = open_by_inst.get(only_instrument, ())
+        cash_iter = cash_by_inst.get(only_instrument, ())
+    else:
+        closed_iter = replay.closed_matches
+        unmatched_iter = replay.unmatched_disposals
+        open_iter = replay.open_lots
+        cash_iter = ((acc_id, inst_id, state) for (acc_id, inst_id), state in replay.cash_balances.items())
+    for m in closed_iter:
         if m.sale_price_known or m.sell_event_type not in ("MERGER",):
             continue
         acc = ledger.accounts.get(m.account_id)
@@ -596,7 +697,7 @@ def _scope_return_reasons(
         ):
             continue
         base[m.instrument_id].add(SALE_PRICE_UNKNOWN)
-    for ud in replay.unmatched_disposals:
+    for ud in unmatched_iter:
         acc = ledger.accounts.get(ud.account_id)
         if (
             acc is None
@@ -610,7 +711,7 @@ def _scope_return_reasons(
     # Every held custom holding needs its own price: per account without an ISIN, per person
     # with one. Other instruments keep one price per instrument.
     held_price_scopes: dict[tuple[int, str, object], tuple[int, str | None, int | None]] = {}
-    for lot in replay.open_lots:
+    for lot in open_iter:
         if lot.remaining_units <= HELD_UNITS_MIN:
             continue
         if pan and lot.owner_pan != pan:
@@ -647,7 +748,7 @@ def _scope_return_reasons(
             base[inst_id].add(PRICE_MISSING)
     # A provident fund (or fixed deposit) whose stated balance left money unplaced, or an open FD
     # that is past maturity or missing recent interest, has no reliable return.
-    for (acc_id, inst_id), state in replay.cash_balances.items():
+    for acc_id, inst_id, state in cash_iter:
         acc = ledger.accounts.get(acc_id)
         inst = ledger.instruments.get(inst_id)
         if acc is None or inst is None or inst.kind not in CASH_LEDGER_KINDS:
@@ -696,7 +797,7 @@ def _scope_return_reasons(
     # A reason on either side of a share merger/demerger leaves both sides out: counting only one
     # side would mix the old purchase with the new value or drop the cost of the new value. A
     # company that received no shares and has no rows of its own is not a holding to list.
-    event_instruments = {ev.instrument_id for ev in ledger.events if ev.trade_date <= cutoff}
+    event_instruments = _event_instruments(ledger, cutoff)
     held_instrument_ids = {key[0] for key in held_price_scopes}
 
     def _side_exists(iid: int) -> bool:
@@ -746,7 +847,7 @@ def _scope_return_reasons(
 
         counted_rows = [
             ev
-            for ev in ledger.events
+            for ev in scoped_events
             if ev.trade_date <= cutoff and account_ok(ev) and instrument_ok(ev.instrument_id)
         ]
         bought = {
@@ -795,7 +896,36 @@ def _scope_return_reasons(
         for iid, codes in total.items()
         if codes and instrument_ok(iid)
     }
-    return reasons, frozenset(internal_ids)
+    result = (reasons, frozenset(internal_ids))
+    ledger.memo[cache_key] = result
+    return result
+
+
+def xirr_left_out_reasons_for_instrument(
+    ledger: Ledger,
+    instrument_id: int,
+    replay: ReplayResult | None = None,
+    *,
+    pan: str | None = None,
+) -> tuple[str, ...]:
+    """XIRR left-out reason codes for one instrument without computing unused TWR reasons."""
+    if replay is not None:
+        ledger.memo.setdefault(("returns_replay", ledger.as_of), replay)
+    rep = replay or _replay_for(ledger)
+    xirr_reasons, _internal = _scope_return_reasons(
+        ledger,
+        rep,
+        ledger.as_of,
+        pan=pan,
+        bucket=None,
+        only_instrument=instrument_id,
+        twr=False,
+    )
+    codes = xirr_reasons.get(instrument_id)
+    if not codes:
+        return ()
+    order = list(RETURN_LEFT_OUT_LABELS)
+    return tuple(sorted(codes, key=order.index))
 
 
 def returns_left_out(
@@ -807,7 +937,14 @@ def returns_left_out(
     instrument_id: int | None = None,
 ) -> ReturnsLeftOut:
     """Which instruments XIRR and TWR leave out for a PAN/bucket (or one instrument) scope."""
+    if replay is not None:
+        ledger.memo.setdefault(("returns_replay", ledger.as_of), replay)
     rep = replay or _replay_for(ledger)
+    scope_bucket = None if instrument_id is not None else bucket
+    cache_key = ("returns_left_out", id(rep), pan, scope_bucket, instrument_id)
+    cached = ledger.memo.get(cache_key)
+    if cached is not None:
+        return cached
     xirr_reasons, _xirr_internal = _scope_return_reasons(
         ledger,
         rep,
@@ -836,7 +973,9 @@ def returns_left_out(
         for i, codes in sorted(twr_reasons.items())
         if codes
     }
-    return ReturnsLeftOut(reasons=scoped, twr_reasons=twr_scoped)
+    out = ReturnsLeftOut(reasons=scoped, twr_reasons=twr_scoped)
+    ledger.memo[cache_key] = out
+    return out
 
 
 def _events_for_instrument(ledger: Ledger, instrument_id: int) -> list[LedgerEvent]:
@@ -1068,8 +1207,8 @@ def xirr_for_instrument(
     pan: str | None = None,
     current_value: Decimal | None = None,
 ) -> XirrResult:
-    left = returns_left_out(ledger, pan=pan, instrument_id=instrument_id).reasons.get(
-        instrument_id, ()
+    left = xirr_left_out_reasons_for_instrument(
+        ledger, instrument_id, pan=pan
     )
     # `price_missing` does not hide a caller-supplied current value; every other left-out reason
     # means the instrument must not show a return. An empty result then keeps its reason.

@@ -57,6 +57,10 @@ _STAMP_SQL: dict[str, str] = {
         SELECT count(*), coalesce(max(id), 0), coalesce(max(fetched_at), '')
         FROM corporate_action_feed
     """,
+    "nse_bhavcopy_isins": """
+        SELECT count(*), coalesce(min(isin), ''), coalesce(max(isin), ''), coalesce(max(trade_date), '')
+        FROM nse_bhavcopy_isins
+    """,
     "mcp_tokens": """
         SELECT id, label, revoked_at, paused_at, expires_at, last_used_at, auto_apply_cas
         FROM mcp_tokens

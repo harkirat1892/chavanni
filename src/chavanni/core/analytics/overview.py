@@ -53,6 +53,7 @@ from chavanni.core.ledger.quality import (
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
     UNITS_MISMATCH,
+    event_reason_breakdowns,
     figure_quality,
     holding_quality,
     mismatch_reasons,
@@ -284,6 +285,7 @@ def compute_overview(
 ) -> OverviewData:
     """Compute every figure the Overview page and API show for one scope and period."""
     rep = replay if replay is not None else replay_lots(ledger)
+    ledger.memo.setdefault(("returns_replay", ledger.as_of), rep)
     holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
 
     # Invested, gain and XIRR leave out holdings whose cost or purchase date is unknown
@@ -310,6 +312,10 @@ def compute_overview(
 
     staleness = effective_staleness_days(conn, cfg)
     reconcile_rows_ov = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
+    ov_left_out = returns_left_out(ledger, rep, pan=pan or None, bucket=bucket)
+    ov_breakdowns = event_reason_breakdowns(
+        ledger, rep, pan=pan or None, bucket=bucket, left_out=ov_left_out
+    )
     hq_by_inst = {
         h.instrument_id: holding_quality(
             ledger,
@@ -320,6 +326,8 @@ def compute_overview(
             bucket=bucket,
             pan_id=_pan_id_for(ledger, pan) or _owner_pan_id(ledger, h.owner_pans),
             staleness_days=staleness,
+            left_out=ov_left_out,
+            event_breakdown_map=ov_breakdowns,
         )
         for h in holdings_list
     }
@@ -356,7 +364,6 @@ def compute_overview(
         empty=is_empty_ov,
         pan_id=ov_pid,
     )
-    ov_left_out = returns_left_out(ledger, rep, pan=pan or None, bucket=bucket)
     xirr_quality = returns_quality(
         ov_left_out,
         holdings_list,

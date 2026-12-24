@@ -315,7 +315,7 @@ def compute_risk_notes(
             )
 
     # 4. Approaching LTCG boundary
-    approaching = has_approaching_ltcg_lot(ledger, pan=pan, within_days=30)
+    approaching = has_approaching_ltcg_lot(ledger, pan=pan, within_days=30, replay=rep)
     if approaching:
         name, days, ltcg_d, rule_note = approaching[0]
         # Key: digest of every approaching lot's instrument name and LTCG date. The days countdown

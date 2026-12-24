@@ -3374,9 +3374,10 @@ def _lots_checkpoint(lots: deque[OpenLot], pending_units: Decimal = ZERO) -> Che
     for lot in lots:
         if lot.remaining_units > ZERO:
             units += lot.remaining_units
-            cost += lot.paid_cost_with_fees
+            paid_cost = lot.paid_cost_with_fees
+            cost += paid_cost
             if lot.cost_known:
-                known_cost += lot.paid_cost_with_fees
+                known_cost += paid_cost
     return (units, cost, None, known_cost, pending_units)
 
 
@@ -9544,9 +9545,14 @@ def compute_holdings(
     bucket: str | None = None,
 ) -> list[HoldingSummary]:
     """Aggregate open lots and cash balances into per-instrument holdings."""
-    from chavanni.core.analytics.returns import XirrResult, returns_left_out, xirr_for_instrument
+    from chavanni.core.analytics.returns import (
+        XirrResult,
+        xirr_for_instrument,
+        xirr_left_out_reasons_for_instrument,
+    )
 
     rep = replay or replay_lots(ledger)
+    ledger.memo.setdefault(("returns_replay", ledger.as_of), rep)
     lots_by_inst: dict[int, list[OpenLot]] = defaultdict(list)
     for lot in rep.open_lots:
         if pan and lot.owner_pan != pan:
@@ -9591,9 +9597,9 @@ def compute_holdings(
             whole_units=inst.effective_kind in BONUS_WHOLE_UNIT_KINDS,
         ) if pending_units > ZERO else None
 
-        own_left = returns_left_out(
-            ledger, rep, pan=pan, bucket=bucket, instrument_id=inst_id
-        ).reasons.get(inst_id, ())
+        own_left = xirr_left_out_reasons_for_instrument(
+            ledger, inst_id, rep, pan=pan
+        )
         if inst_id in cash_by_inst:
             states = cash_by_inst[inst_id]
             summary_deposit = is_summary_deposit(inst.kind, inst.metadata)
@@ -10006,6 +10012,12 @@ def compute_reconcile(
     R. Balances from different dates are never summed silently (issue #79). A broker linked to a demat
     that isn't in Chavanni is left out, because no statement here can show its units (issue #191).
     """
+    norm_bucket = None if not bucket or bucket == "all" else bucket
+    cache_key = ("compute_reconcile", pan or None, norm_bucket, carry_moves)
+    cached_rows = ledger.memo.get(cache_key)
+    if cached_rows is not None:
+        return list(cached_rows)
+
     latest_by_key: dict[tuple[int, int], StatementSnapshot] = {}
     for snap in ledger.snapshots:
         key = (snap.account_id, snap.instrument_id)
@@ -10749,6 +10761,7 @@ def compute_reconcile(
             r.instrument_name,
         )
     )
+    ledger.memo[cache_key] = tuple(rows)
     return rows
 
 

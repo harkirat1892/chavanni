@@ -114,3 +114,135 @@ def test_ledger_cache_reuses_and_invalidates_on_commit(tmp_path: Path) -> None:
         assert any(p.label == "Renamed" for p in b.pans.values())
     finally:
         cache.close()
+
+
+def test_settings_summary_caches_corporate_action_coverage_and_invalidates(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from chavanni.web.app import create_app
+    from chavanni.web.auth import create_session, session_cookie_name
+    from chavanni.web.routes import settings as settings_route
+
+    cfg, _ = _seeded(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        sess = create_session(conn, scope="full")
+    finally:
+        conn.close()
+
+    calls = 0
+    orig = settings_route.corporate_action_coverage
+
+    def _counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(settings_route, "corporate_action_coverage", _counting)
+
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+
+    r1 = client.get("/api/settings/summary")
+    assert r1.status_code == 200
+    assert calls == 1
+
+    # Repeat calls reuse the cached coverage without replaying the ledger.
+    r2 = client.get("/api/settings/summary")
+    assert r2.status_code == 200
+    assert calls == 1
+    assert r2.json()["corporate_action_coverage"] == r1.json()["corporate_action_coverage"]
+
+    # Updating nse_bhavcopy_isins invalidates the derived cache entry.
+    conn = connect_rw(cfg.db_path)
+    try:
+        infy_isin = conn.execute("SELECT isin FROM instruments WHERE ticker = 'INFY'").fetchone()[0]
+        with write_tx(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO nse_bhavcopy_isins (isin, symbol, series, trade_date) "
+                "VALUES (?, 'INFY', 'EQ', ?)",
+                (infy_isin, today_ist().isoformat()),
+            )
+    finally:
+        conn.close()
+
+    r3 = client.get("/api/settings/summary")
+    assert r3.status_code == 200
+    assert calls == 2
+    assert r3.json()["corporate_action_coverage"]["nse_official_count"] >= 1
+
+
+def test_xirr_left_out_reasons_match_returns_left_out(tmp_path: Path) -> None:
+    from chavanni.core.analytics.returns import (
+        returns_left_out,
+        xirr_left_out_reasons_for_instrument,
+    )
+
+    _, ledger = _seeded(tmp_path)
+    rep = replay_lots(ledger)
+    pans: list[str | None] = [None, *sorted(ledger.pans.keys())]
+    for pan in pans:
+        for inst_id in sorted(ledger.instruments.keys()):
+            fast = xirr_left_out_reasons_for_instrument(ledger, inst_id, rep, pan=pan)
+            full = returns_left_out(ledger, rep, pan=pan, instrument_id=inst_id).reasons.get(
+                inst_id, ()
+            )
+            assert fast == full, (pan, inst_id, fast, full)
+
+
+def test_overview_reuses_replay_and_avoids_quadratic_event_scans(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from chavanni.core.analytics import overview as overview_mod
+    from chavanni.core.analytics import returns as returns_mod
+    from chavanni.core.ledger import engine as engine_mod
+    from chavanni.core.tax import gains as gains_mod
+
+    cfg, ledger = _seeded(tmp_path)
+    rep = replay_lots(ledger)
+
+    reason_calls = 0
+    orig_reason = returns_mod._event_scope_reason_codes
+
+    def _count_reason(*args, **kwargs):
+        nonlocal reason_calls
+        reason_calls += 1
+        return orig_reason(*args, **kwargs)
+
+    replay_calls = 0
+    orig_replay = engine_mod.replay_lots
+
+    def _count_replay(*args, **kwargs):
+        nonlocal replay_calls
+        replay_calls += 1
+        return orig_replay(*args, **kwargs)
+
+    reconcile_checkpoints = 0
+    orig_checkpoints = engine_mod.replay_checkpoints
+
+    def _count_checkpoints(*args, **kwargs):
+        nonlocal reconcile_checkpoints
+        reconcile_checkpoints += 1
+        return orig_checkpoints(*args, **kwargs)
+
+    monkeypatch.setattr(returns_mod, "_event_scope_reason_codes", _count_reason)
+    monkeypatch.setattr(engine_mod, "replay_lots", _count_replay)
+    monkeypatch.setattr(gains_mod, "replay_lots", _count_replay)
+    monkeypatch.setattr(engine_mod, "replay_checkpoints", _count_checkpoints)
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        overview_mod.compute_overview(
+            ledger, conn, cfg, pan=None, bucket="all", period="ALL", today=ledger.as_of, replay=rep
+        )
+    finally:
+        conn.close()
+
+    # Precomputed replay must be reused everywhere in overview (including approaching LTCG).
+    assert replay_calls == 0
+    # One checkpoint pass for TWR and at most one for compute_reconcile (memoized for risk_notes).
+    assert reconcile_checkpoints <= 2
+    # Event scanning must scale linearly with events, not O(holdings x events).
+    assert reason_calls <= len(ledger.events) * 6
