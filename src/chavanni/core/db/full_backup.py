@@ -1,12 +1,11 @@
 """Complete encrypted backup and restore (issue #33, review B fixes).
 
 One file holds the SQLite database (copied with SQLite's online backup API into memory), the
-32-byte master key, `config.toml`, the installation id and every raw statement under `imports/`
-(including subfolders). It is protected by a passphrase: scrypt derives a 256-bit key from the
-passphrase and salt, and the payload is written as authenticated AES-GCM chunks whose AAD binds
-the header, chunk number and final marker. Nothing plaintext is written to disk while making the
-file, and a new backup is read back through the same checks the restore uses before it is reported
-as written.
+32-byte master key, `config.toml` and every raw statement under `imports/` (including subfolders).
+It is protected by a passphrase: scrypt derives a 256-bit key from the passphrase and salt, and
+the payload is written as authenticated AES-GCM chunks whose AAD binds the header, chunk number
+and final marker. Nothing plaintext is written to disk while making the file, and a new backup is
+read back through the same checks the restore uses before it is reported as written.
 
 Making a file and reading it back are streamed. The scheduler does this on small machines too, so
 memory use follows the size of the database, not the size of every saved statement together. A
@@ -431,10 +430,6 @@ def _write_full_backup(
     config_file = config.config_dir / "config.toml"
     if config_file.is_file() and not config_file.is_symlink():
         config_bytes = config_file.read_bytes()
-    try:
-        install_id_bytes = (installation_id(config) + "\n").encode("ascii")
-    except OSError as exc:
-        raise BackupError(f"Could not read the installation id ({exc}). Nothing was written.") from exc
     manifest: dict[str, object] = {
         "format": FULL_BACKUP_FORMAT,
         "format_version": FULL_BACKUP_FORMAT_VERSION,
@@ -447,7 +442,6 @@ def _write_full_backup(
     entries: list[tuple[str, bytes]] = [
         ("manifest.json", json.dumps(manifest, sort_keys=True).encode("utf-8")),
         ("chavanni.db", _database_bytes(conn)),
-        ("installation_id", install_id_bytes),
     ]
     if master_key is not None:
         entries.append(("master.key", master_key))
@@ -490,6 +484,60 @@ def create_full_backup_bytes(config: Config, conn: sqlite3.Connection, passphras
     return out.getvalue()
 
 
+def validate_full_backup_destination(
+    config: Config, destination: Path, *, overwrite: bool = False
+) -> Path:
+    """Validate an encrypted backup output path, refusing live database/config/internal paths."""
+    from chavanni.core.data_mode import guard_sample_write
+
+    destination = guard_sample_write(config, destination.expanduser())
+    if destination.exists() and destination.is_dir():
+        raise BackupError(f"{destination} is a folder; choose a file path for the encrypted backup.")
+    try:
+        candidates = {
+            destination.resolve(),
+            destination.parent.resolve() / destination.name,
+        }
+        live_db_files = {
+            config.db_path.with_name(config.db_path.name + suffix).resolve()
+            for suffix in ("", "-wal", "-shm", "-journal")
+        }
+        config_root = config.config_dir.resolve()
+        imports_root = config.imports_dir.resolve()
+        locks_root = config.locks_dir.resolve()
+    except OSError as exc:
+        raise BackupError(f"Could not check destination {destination} ({exc}).") from exc
+
+    for candidate in candidates:
+        if candidate in live_db_files:
+            raise BackupError(
+                f"{destination} is the live database; choose a separate backup file. "
+                "Nothing was changed."
+            )
+        if candidate == config_root or candidate.is_relative_to(config_root):
+            raise BackupError(
+                f"{destination} is inside the config folder ({config.config_dir}); "
+                "choose a file outside it. Nothing was changed."
+            )
+        if candidate == imports_root or candidate.is_relative_to(imports_root):
+            raise BackupError(
+                f"{destination} is inside the statements folder ({config.imports_dir}); "
+                "choose a separate backup file. Nothing was changed."
+            )
+        if candidate == locks_root or candidate.is_relative_to(locks_root):
+            raise BackupError(
+                f"{destination} is inside Chavanni's locks folder; "
+                "choose a separate backup file. Nothing was changed."
+            )
+
+    if destination.exists() and not overwrite:
+        raise BackupError(
+            f"{destination} already exists. Choose another file or pass --overwrite to replace it. "
+            "Nothing was changed."
+        )
+    return destination
+
+
 def create_full_backup_file(
     config: Config,
     conn: sqlite3.Connection,
@@ -499,16 +547,7 @@ def create_full_backup_file(
     overwrite: bool = False,
 ) -> int:
     """Write an encrypted full backup atomically with 0600 permissions; read it back before success."""
-    from chavanni.core.data_mode import guard_sample_write
-
-    destination = guard_sample_write(config, destination.expanduser())
-    if destination.exists() and destination.is_dir():
-        raise BackupError(f"{destination} is a folder; choose a file path for the encrypted backup.")
-    if destination.exists() and not overwrite:
-        raise BackupError(
-            f"{destination} already exists. Choose another file or pass --overwrite to replace it. "
-            "Nothing was changed."
-        )
+    destination = validate_full_backup_destination(config, destination, overwrite=overwrite)
     check_passphrase(passphrase)
     parent = destination.parent
     if not parent.is_dir():
@@ -681,7 +720,6 @@ def prepare_full_backup_state(
         config_files={
             "master.key": contents.master_key,
             "config.toml": contents.config_toml,
-            "installation_id": contents.installation_id,
         },
     )
 
@@ -749,6 +787,7 @@ __all__ = [
     "prepare_full_backup_state",
     "recover_restore_journal",
     "restore_full_backup",
+    "validate_full_backup_destination",
     "verify_full_backup",
     "write_second_copy_metadata",
 ]

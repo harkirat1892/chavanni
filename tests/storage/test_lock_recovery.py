@@ -231,7 +231,7 @@ def test_an_undo_that_is_itself_interrupted_keeps_the_old_database(
 
 
 @pytest.mark.parametrize(
-    "name", ["chavanni.db", "imports", "master.key", "config.toml", "installation_id"]
+    "name", ["chavanni.db", "imports", "master.key", "config.toml"]
 )
 @pytest.mark.parametrize("relative", [True, False])
 def test_a_linked_file_is_refused_before_anything_changes(

@@ -33,6 +33,7 @@ export interface SettingsPageProps {
   privacy: boolean;
   dataMode?: "real" | "sample";
   launchMode?: "start" | "web";
+  isDesktopApp?: boolean;
   currentRpId?: string | null;
   /** Open a specific tab when arriving from a Quality fix link. */
   initialSubTab?: "family" | "system" | "extensions" | "security" | "mcp";
@@ -110,6 +111,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacy,
   dataMode = "real",
   launchMode = "web",
+  isDesktopApp = false,
   currentRpId = null,
   initialSubTab,
   onChangeSubTab,
@@ -411,6 +413,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           summary={summary}
           sampleMode={dataMode === "sample"}
           launchMode={launchMode}
+          isDesktopApp={isDesktopApp}
           prefDraft={prefDraft}
           setPrefDraft={setPrefDraft}
           cronDraft={cronDraft}

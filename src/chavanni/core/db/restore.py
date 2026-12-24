@@ -55,6 +55,7 @@ from chavanni.core.config import Config
 from chavanni.core.db.backup import (
     BackupBusyError,
     BackupError,
+    cleanup_stale_restore_temps,
     fsync_dir,
     integrity_problems,
     run_backup,
@@ -600,6 +601,7 @@ def restore_database(
     config.ensure_dirs()
     lock_cm = db_lock.exclusive() if db_lock is not None else database_access_lock(config, exclusive=True)
     with lock_cm:
+        cleanup_stale_restore_temps(config, max_age_seconds=0)
         with tempfile.TemporaryDirectory(dir=config.data_dir, prefix=".restore-") as tmp:
             try:
                 staged = _stage(source, Path(tmp))

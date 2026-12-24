@@ -3,16 +3,30 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import sqlite3
 import tempfile
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from chavanni.core.permissions import ensure_private_dir, private_database_files
+
+if TYPE_CHECKING:
+    from chavanni.core.config import Config
 
 # How long a backup waits for another connection's lock before giving up. Python's
 # Connection.backup() would otherwise retry forever while the database stays locked.
 BACKUP_BUSY_TIMEOUT_SECONDS = 30.0
+# Leftover temporary files from a killed backup/upgrade/restore are swept once older than this.
+STALE_TEMP_MAX_AGE_SECONDS = 24 * 60 * 60
+BACKUP_TEMP_RE = re.compile(
+    r"^\.chavanni-.+\.(?:db|chavanni-backup)\.[^/]+\.tmp(?:-wal|-shm|-journal)?$"
+)
+_RESTORE_STAGE_DIR_RE = re.compile(r"^\.restore-[A-Za-z0-9_-]+$")
+_PRE_RESTORE_TMP_DIR_RE = re.compile(r"^\.tmp-chavanni-pre-restore-[A-Za-z0-9_-]+$")
+_RESTORE_JOURNAL_FILENAME = ".restore-journal.json"
 
 
 class BackupError(RuntimeError):
@@ -64,6 +78,68 @@ def run_backup(
     src.backup(dst, progress=_progress)
 
 
+def cleanup_stale_backup_temps(
+    directory: Path, *, max_age_seconds: float = STALE_TEMP_MAX_AGE_SECONDS
+) -> int:
+    """Remove partial `.chavanni-*.tmp*` files left by a killed backup, migration or upgrade."""
+    if not directory.is_dir() or directory.is_symlink():
+        return 0
+    cutoff = time.time() - max_age_seconds
+    removed = 0
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return 0
+    for path in entries:
+        try:
+            if (
+                BACKUP_TEMP_RE.match(path.name)
+                and not path.is_symlink()
+                and path.is_file()
+                and (max_age_seconds <= 0 or path.stat().st_mtime < cutoff)
+            ):
+                path.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def cleanup_stale_restore_temps(
+    config: Config, *, max_age_seconds: float = STALE_TEMP_MAX_AGE_SECONDS
+) -> int:
+    """Remove orphaned `data/.restore-*` and `.tmp-chavanni-pre-restore-*` folders when no restore journal exists."""
+    if os.path.lexists(config.data_dir / _RESTORE_JOURNAL_FILENAME):
+        return 0
+    cutoff = time.time() - max_age_seconds
+    removed = 0
+    targets: list[tuple[Path, re.Pattern[str]]] = [
+        (config.data_dir, _RESTORE_STAGE_DIR_RE),
+        (config.backups_dir / "pre-restore", _PRE_RESTORE_TMP_DIR_RE),
+    ]
+    for parent, pattern in targets:
+        if not parent.is_dir() or parent.is_symlink():
+            continue
+        try:
+            entries = list(parent.iterdir())
+        except OSError:
+            continue
+        for path in entries:
+            try:
+                if (
+                    pattern.match(path.name)
+                    and not path.is_symlink()
+                    and path.is_dir()
+                    and (max_age_seconds <= 0 or path.stat().st_mtime < cutoff)
+                ):
+                    shutil.rmtree(path, ignore_errors=True)
+                    if not path.exists():
+                        removed += 1
+            except OSError:
+                continue
+    return removed
+
+
 def write_checked_backup(src: sqlite3.Connection, dest: Path, *, busy_timeout: float | None = None) -> int:
     """Copy `src` to `dest` with the online backup API, verify it, then move it into place.
 
@@ -73,6 +149,7 @@ def write_checked_backup(src: sqlite3.Connection, dest: Path, *, busy_timeout: f
     copy's `PRAGMA user_version`.
     """
     ensure_private_dir(dest.parent)
+    cleanup_stale_backup_temps(dest.parent)
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     os.close(fd)
     tmp = Path(tmp_name)

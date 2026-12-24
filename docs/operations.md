@@ -142,7 +142,7 @@ Start it again after the restore, with `start` in place of `stop`. Behind a web 
    The same command accepts a `pre-migration` file (run `chavanni migrate` afterwards if older) or a `pre-restore` bundle folder (to undo a restore).
 3. Start the app again.
 
-Restore checks that the file is readable SQLite, passes `PRAGMA integrity_check`, is a Chavanni database, and is not from a newer version. An older backup is upgraded on staging. Restore replaces the database, master key, config, installation id, and statements atomically: current state is saved to `pre-restore/`, then files are swapped by rename. Failure or Ctrl+C rolls back; a killed process is finished or undone on next start. The original backup is never modified.
+Restore checks that the file is readable SQLite, passes `PRAGMA integrity_check`, is a Chavanni database, and is not from a newer version. An older backup is upgraded on staging. Restore replaces the database, master key, config, and statements atomically while keeping this machine's own installation id: current state is saved to `pre-restore/`, then files are swapped by rename. Failure or Ctrl+C rolls back; a killed process is finished or undone on next start. The original backup is never modified.
 
 ### Diagnostics
 
@@ -190,7 +190,6 @@ Under **Original statements** in Settings you can turn off **Keep original state
 - a consistent database copy
 - the master key
 - `config.toml`
-- the installation id
 - every raw statement under `imports/` (subfolders included; symlinks refused)
 
 It refuses an existing destination unless `--overwrite` is given. The CLI never takes the passphrase as an argument: it prompts twice or reads one line from stdin, requires at least 12 UTF-8 characters, and never logs or stores it. The file uses authenticated AES-GCM chunks with a scrypt-derived key; wrong passphrase, modified byte, reordered chunk, or truncation is refused without changing anything. Plaintext archives and master-key copies are never written to disk during backup; the finished file is read back and verified. Uncompressed size is capped at 2 GiB.

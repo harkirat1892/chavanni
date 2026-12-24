@@ -22,7 +22,11 @@ from chavanni.core.backup_folders import (
 )
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
-from chavanni.core.db.backup import write_checked_backup
+from chavanni.core.db.backup import (
+    cleanup_stale_backup_temps,
+    cleanup_stale_restore_temps,
+    write_checked_backup,
+)
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.feeds.benchmark import sync_nifty_benchmark
@@ -60,6 +64,11 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
 
     ensure_private_dir(daily_dir)
     ensure_private_dir(monthly_dir)
+
+    # Sweep partial copies left behind by an earlier killed backup, upgrade, migration or restore.
+    for sub in ("daily", "monthly", "pre-migration", "pre-upgrade", "pre-restore"):
+        cleanup_stale_backup_temps(config.backups_dir / sub)
+    cleanup_stale_restore_temps(config)
 
     dest = guard_sample_write(config, daily_dir / f"chavanni-{today.isoformat()}.db")
     write_checked_backup(conn, dest)

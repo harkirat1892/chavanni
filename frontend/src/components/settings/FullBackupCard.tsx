@@ -11,6 +11,7 @@ export interface FullBackupCardProps {
   summary: SettingsSummaryResponse | null;
   sampleMode?: boolean;
   launchMode?: "start" | "web";
+  isDesktopApp?: boolean;
   onRestored?: (res: RestoreResponse) => Promise<void> | void;
 }
 
@@ -20,6 +21,7 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({
   summary,
   sampleMode = false,
   launchMode = "web",
+  isDesktopApp = false,
   onRestored,
 }) => {
   const [passphrase, setPassphrase] = useState("");
@@ -36,7 +38,7 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({
   const [restoreDialogError, setRestoreDialogError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const showCliCommands = launchMode !== "start";
+  const showCliCommands = launchMode !== "start" && !isDesktopApp;
 
   const download = async (event: React.FormEvent) => {
     event.preventDefault();

@@ -13,6 +13,7 @@ export interface DatabaseBackupCardProps {
   summary: SettingsSummaryResponse | null;
   sampleMode?: boolean;
   launchMode?: "start" | "web";
+  isDesktopApp?: boolean;
   onRunBackup: () => Promise<void>;
   onRestored?: (res: RestoreResponse) => Promise<void> | void;
 }
@@ -27,7 +28,7 @@ const KIND_LABELS: Record<string, string> = {
 
 const KIND_NOTES_WEB: Record<string, string> = {
   "pre-migration":
-    "Written by uv run chavanni migrate or a service starting on an older schema. Restore it with the command shown, then run uv run chavanni migrate again if it is older than the current version.",
+    "Written before upgrading the database schema. Restore it with the command shown; starting Chavanni upgrades it again if it is older than the current version.",
   "pre-upgrade":
     "Automatic copy made before starting a newer version of Chavanni.",
   "pre-restore":
@@ -47,6 +48,7 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
   summary,
   sampleMode = false,
   launchMode = "web",
+  isDesktopApp = false,
   onRunBackup,
   onRestored,
 }) => {
@@ -63,7 +65,7 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
 
   const backups: BackupFileDto[] = summary?.backups ?? [];
   const kindsPresent = new Set(backups.map((b) => b.kind));
-  const showCliCommands = launchMode !== "start";
+  const showCliCommands = launchMode !== "start" && !isDesktopApp;
 
   const copyValue = async (kind: "command" | "path", value: string) => {
     try {

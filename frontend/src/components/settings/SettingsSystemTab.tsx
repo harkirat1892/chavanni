@@ -30,6 +30,7 @@ export const SettingsSystemTab: React.FC<{
   summary: SettingsSummaryResponse | null;
   sampleMode?: boolean;
   launchMode?: "start" | "web";
+  isDesktopApp?: boolean;
   prefDraft: Record<string, string>;
   setPrefDraft: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   cronDraft: Record<string, string>;
@@ -50,6 +51,7 @@ export const SettingsSystemTab: React.FC<{
   summary,
   sampleMode = false,
   launchMode = "web",
+  isDesktopApp = false,
   prefDraft,
   setPrefDraft,
   cronDraft,
@@ -492,6 +494,7 @@ export const SettingsSystemTab: React.FC<{
               summary={summary}
               sampleMode={sampleMode}
               launchMode={launchMode}
+              isDesktopApp={isDesktopApp}
               onRunBackup={onRunBackup}
               onRestored={onRestored}
             />
@@ -512,6 +515,7 @@ export const SettingsSystemTab: React.FC<{
             summary={summary}
             sampleMode={sampleMode}
             launchMode={launchMode}
+            isDesktopApp={isDesktopApp}
             onRestored={onRestored}
           />
           {!sampleMode && (

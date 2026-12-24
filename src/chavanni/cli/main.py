@@ -1000,21 +1000,10 @@ def _run_command(
 
     if args.command in ("backup-encrypted", "backup-full"):
         _prepare_nonservice_database(cfg, state=db_state)
-        destination = args.file.expanduser()
-        if destination.exists() and destination.is_dir():
-            print(
-                f"Error: {destination} is a folder; choose a file path for the encrypted backup.",
-                file=sys.stderr,
-            )
-            raise SystemExit(1)
-        if destination.exists() and not args.overwrite:
-            print(
-                f"Error: {destination} already exists. Choose another file or pass --overwrite "
-                "to replace it. Nothing was changed.",
-                file=sys.stderr,
-            )
-            raise SystemExit(1)
+        from chavanni.core.db.full_backup import validate_full_backup_destination
+
         try:
+            validate_full_backup_destination(cfg, args.file, overwrite=args.overwrite)
             passphrase = _read_passphrase("Passphrase for the encrypted backup: ", confirm=True)
             conn = connect_rw(cfg.db_path)
             try:
@@ -1023,10 +1012,7 @@ def _run_command(
                 )
             finally:
                 conn.close()
-        except (PassphraseError, BackupError, OSError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            raise SystemExit(1) from exc
-        except DataModeError as exc:
+        except (PassphraseError, BackupError, DataModeError, OSError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         print(

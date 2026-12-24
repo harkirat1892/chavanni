@@ -1544,6 +1544,7 @@ export const App: React.FC = () => {
               privacy={privacy}
               dataMode={dataMode}
               launchMode={auth.launch_mode ?? "web"}
+              isDesktopApp={Boolean(auth.is_desktop_app)}
               currentRpId={auth.rp_id ?? null}
               initialSubTab={settingsSubTabRequest ?? undefined}
               onChangeSubTab={(next) => {

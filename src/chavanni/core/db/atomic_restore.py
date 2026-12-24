@@ -30,7 +30,13 @@ from typing import Any
 
 from chavanni.core.clock import now_ist
 from chavanni.core.config import Config, ConfigError, validate_config_toml_bytes
-from chavanni.core.db.backup import BackupError, fsync_dir, integrity_problems, write_checked_backup
+from chavanni.core.db.backup import (
+    BackupError,
+    cleanup_stale_restore_temps,
+    fsync_dir,
+    integrity_problems,
+    write_checked_backup,
+)
 from chavanni.core.db.connect import SCHEMA_VERSION
 from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.db.restore import (
@@ -51,7 +57,9 @@ from chavanni.core.permissions import (
 )
 
 JOURNAL_FORMAT = 1
-MANAGED_CONFIG_FILES = ("master.key", "config.toml", "installation_id")
+MANAGED_CONFIG_FILES = ("master.key", "config.toml")
+# Older versions included installation_id in restore journals; still handle it when recovering one.
+_JOURNAL_CONFIG_FILES = (*MANAGED_CONFIG_FILES, "installation_id")
 _ID_RE = re.compile(r"^[0-9a-f]{12,32}$")
 _DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
 # How long a starting process waits for another one that is recovering the same journal.
@@ -349,7 +357,7 @@ def _cleanup_temp_paths(config: Config, journal: dict[str, Any]) -> None:
     rid = str(journal["id"])
     stage = config.data_dir / str(journal["stage_dir"])
     _remove_path(stage)
-    for name in MANAGED_CONFIG_FILES:
+    for name in _JOURNAL_CONFIG_FILES:
         (config.config_dir / f".restore-{rid}.old.{name}").unlink(missing_ok=True)
         (config.config_dir / f".restore-{rid}.new.{name}").unlink(missing_ok=True)
     pre_restore = config.backups_dir / "pre-restore"
@@ -372,13 +380,16 @@ def _rollback_journal(config: Config, journal: dict[str, Any]) -> bool:
         old_dir = stage / "old"
 
         # Config files first.
-        for name in MANAGED_CONFIG_FILES:
+        had_old_config = journal.get("had_old_config") or {}
+        for name in _JOURNAL_CONFIG_FILES:
+            if name not in had_old_config:
+                continue
             old_tmp = config.config_dir / f".restore-{rid}.old.{name}"
             new_tmp = config.config_dir / f".restore-{rid}.new.{name}"
             target = config.config_dir / name
             if old_tmp.exists():
                 os.replace(old_tmp, target)
-            elif not bool(journal["had_old_config"].get(name)):
+            elif not bool(had_old_config.get(name)):
                 target.unlink(missing_ok=True)
             # If the old file existed and was not moved yet, it is still in place.
             new_tmp.unlink(missing_ok=True)
@@ -431,7 +442,7 @@ def _cleanup_committed(config: Config, journal: dict[str, Any]) -> None:
         os.replace(bundle_tmp, bundle_final)
     stage = config.data_dir / str(journal["stage_dir"])
     _remove_path(stage)
-    for name in MANAGED_CONFIG_FILES:
+    for name in _JOURNAL_CONFIG_FILES:
         (config.config_dir / f".restore-{rid}.old.{name}").unlink(missing_ok=True)
         (config.config_dir / f".restore-{rid}.new.{name}").unlink(missing_ok=True)
     _remove_journal(config)
@@ -478,7 +489,7 @@ def _refuse_recovery_links(config: Config, journal: dict[str, Any]) -> None:
     old_dir = stage / "old"
     paths = [stage, old_dir, stage / "new", old_dir / "imports"]
     for kind in ("old", "new"):
-        for name in MANAGED_CONFIG_FILES:
+        for name in _JOURNAL_CONFIG_FILES:
             paths.append(config.config_dir / f".restore-{rid}.{kind}.{name}")
     for suffix in _DB_SUFFIXES:
         paths.append(old_dir / ("chavanni.db" + suffix))
@@ -680,6 +691,7 @@ def install_state_atomically(
     config.ensure_dirs()
     lock_cm = db_lock.exclusive() if db_lock is not None else database_access_lock(config, exclusive=True)
     with lock_cm:
+        cleanup_stale_restore_temps(config, max_age_seconds=0)
         _refuse_links(config)
         old_data_present = _existing_data_present(config)
         if old_data_present and not allow_overwrite:

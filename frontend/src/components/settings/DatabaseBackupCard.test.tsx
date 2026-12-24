@@ -166,6 +166,21 @@ describe("DatabaseBackupCard", () => {
 
     expect(screen.getAllByText(/uv run chavanni/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/with the command shown/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/uv run chavanni migrate/i)).toBeNull();
+
+    // Desktop app hides CLI wording even if launchMode is web.
+    rerender(
+      <DatabaseBackupCard
+        summary={summaryWithTiers}
+        launchMode="web"
+        isDesktopApp
+        onRunBackup={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    expect(screen.queryByText(/uv run chavanni/i)).toBeNull();
+    expect(screen.queryByText(/with the command shown/i)).toBeNull();
+    expect(screen.getByText(/Click Restore on the entry above/i)).toBeTruthy();
   });
 
   it("copies backup path independently from restore command and shows full path on hover", async () => {

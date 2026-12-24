@@ -152,9 +152,20 @@ def test_lost_computer_is_restored_from_the_folder_with_only_the_passphrase(
     with replacement.db() as conn:
         assert get_secret(conn, new, "cas_password_primary") == "statement password"
         assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == events
-    # Its own backups go on, still encrypted.
+    # The replacement computer is a separate installation until the user marks the folder for it.
+    first_copies = {name: (folder / name).read_bytes() for name in names}
+    first_try = replacement.backup()
+    assert first_try["status"] == "failed"
+    assert "another" in str(first_try["error"]).lower()
+    for name, content in first_copies.items():
+        assert (folder / name).read_bytes() == content
+
+    # After explicitly claiming the folder, its own backups go on, still encrypted, without replacing the old copies.
+    replacement.use_folder(folder)
     assert replacement.backup()["status"] == "ok"
     assert all(n.endswith(".chavanni-backup") for n in _copies(folder))
+    for name, content in first_copies.items():
+        assert (folder / name).read_bytes() == content
 
 
 def _restore_copy_from_before_encryption(home: Install, tmp_path: Path) -> None:
