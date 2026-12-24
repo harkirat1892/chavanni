@@ -276,6 +276,77 @@ def test_exact_allowed_host_is_not_refused(
     assert "default-src 'self'" in headers["content-security-policy"]
 
 
+@pytest.mark.parametrize(("method", "path"), [("GET", "/api/ext/pans"), ("GET", "/mcp")])
+def test_allowed_host_accepts_loopback_ip_for_bearer_token_calls(
+    tmp_path: Path, method: str, path: str
+) -> None:
+    cfg = _cfg(tmp_path)
+    app, _ = _start_app(cfg, port=8765)
+    status, headers, payload = _asgi_call(
+        app,
+        method,
+        path,
+        headers=[
+            ("host", "127.0.0.1:8765"),
+            ("authorization", "Bearer chv_dummy_token_value"),
+        ],
+    )
+    assert payload != b"Host not allowed."
+    assert status != 403 or payload != b"Host not allowed."
+    assert "default-src 'self'" in headers["content-security-policy"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "headers"),
+    [
+        (
+            "GET",
+            "/api/ext/pans",
+            [
+                ("host", "127.0.0.1:8765"),
+                ("authorization", "Bearer chv_dummy_token_value"),
+                ("cookie", "chavanni_session=abc"),
+            ],
+        ),
+        (
+            "GET",
+            "/api/ext/pans",
+            [("host", "127.0.0.1:8766"), ("authorization", "Bearer chv_dummy_token_value")],
+        ),
+        (
+            "GET",
+            "/api/ext/pans",
+            [("host", "127.0.0.1:8765")],
+        ),
+        (
+            "GET",
+            "/api/health",
+            [("host", "127.0.0.1:8765"), ("authorization", "Bearer chv_dummy_token_value")],
+        ),
+        (
+            "GET",
+            "/",
+            [("host", "127.0.0.1:8765"), ("authorization", "Bearer chv_dummy_token_value")],
+        ),
+    ],
+    ids=[
+        "with-cookie",
+        "wrong-port",
+        "missing-bearer",
+        "health-path",
+        "root-path",
+    ],
+)
+def test_allowed_host_refuses_loopback_ip_outside_token_only_routes(
+    tmp_path: Path, method: str, path: str, headers: list[tuple[str, str]]
+) -> None:
+    cfg = _cfg(tmp_path)
+    app, _ = _start_app(cfg, port=8765)
+    status, _resp_headers, payload = _asgi_call(app, method, path, headers=headers)
+    assert status == 403
+    assert payload == b"Host not allowed."
+
+
 # --- Automatic start sign-in code lifecycle ----------------------------------------------------
 
 

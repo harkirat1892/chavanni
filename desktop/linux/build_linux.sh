@@ -128,7 +128,7 @@ uv pip install \
   "$WHEEL_PATH"
 
 # 5. Trim unneeded stdlib bloat while preserving ALL license files (LICENSE*, COPYING*, NOTICE*, PDFium)
-echo "==> Trimming unneeded stdlib bloat and __pycache__..."
+echo "==> Trimming unneeded stdlib bloat..."
 rm -rf \
   "$BUNDLED_PY_ROOT/lib/python3.12/test" \
   "$BUNDLED_PY_ROOT/lib/python3.12/idlelib" \
@@ -152,8 +152,10 @@ find "$BUNDLED_PY_ROOT/bin" -mindepth 1 -maxdepth 1 \
   ! -name "python3.12" ! -name "python3" ! -name "python" \
   -exec rm -rf {} +
 
-find "$BUNDLED_PY_ROOT" -type d -name "__pycache__" -prune -exec rm -rf {} +
-find "$BUNDLED_PY_ROOT" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
+# Pre-compile bytecode for the bundled stdlib and installed packages so startup
+# and desktop helper commands do not re-parse Python sources on every launch.
+echo "==> Pre-compiling Python bytecode..."
+"$BUNDLED_PYTHON" -m compileall -q "$BUNDLED_PY_ROOT/lib/python3.12"
 
 # 6. Compile native GTK3 launcher
 echo "==> Compiling desktop/linux/chavanni-desktop.c..."

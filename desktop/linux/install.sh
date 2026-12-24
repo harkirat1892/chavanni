@@ -10,8 +10,20 @@ PREFIX="${HOME}/.local/opt/chavanni"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Error: --prefix requires a directory argument." >&2
+        exit 1
+      fi
       PREFIX="$2"
       shift 2
+      ;;
+    --prefix=*)
+      PREFIX="${1#--prefix=}"
+      if [[ -z "$PREFIX" ]]; then
+        echo "Error: --prefix requires a directory argument." >&2
+        exit 1
+      fi
+      shift
       ;;
     -h|--help)
       cat <<'EOF'
@@ -114,13 +126,20 @@ echo "==> Installing Chavanni to $RESOLVED_PREFIX..."
 mkdir -p "$(dirname "$RESOLVED_PREFIX")"
 
 # Replace previous installation cleanly if upgrading in place, requiring our install marker.
+# An existing empty directory is also accepted.
 if [[ -e "$RESOLVED_PREFIX" ]]; then
-  if [[ ! -d "$RESOLVED_PREFIX" || ! -f "$RESOLVED_PREFIX/$MARKER_FILE" ]]; then
-    echo "Error: Refusing to delete existing directory $RESOLVED_PREFIX because it does not contain $MARKER_FILE." >&2
-    echo "Choose an empty --prefix directory or remove the unrelated directory manually." >&2
+  if [[ ! -d "$RESOLVED_PREFIX" ]]; then
+    echo "Error: Refusing to overwrite existing non-directory path $RESOLVED_PREFIX." >&2
     exit 1
   fi
-  rm -rf "$RESOLVED_PREFIX"
+  if [[ -n "$(ls -A "$RESOLVED_PREFIX")" ]]; then
+    if [[ ! -f "$RESOLVED_PREFIX/$MARKER_FILE" ]]; then
+      echo "Error: Refusing to delete existing non-empty directory $RESOLVED_PREFIX because it does not contain $MARKER_FILE." >&2
+      echo "Choose an empty --prefix directory or remove the unrelated directory manually." >&2
+      exit 1
+    fi
+    rm -rf "$RESOLVED_PREFIX"
+  fi
 fi
 mkdir -p "$RESOLVED_PREFIX"
 

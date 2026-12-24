@@ -77,7 +77,12 @@ log = logging.getLogger(__name__)
 
 
 class AllowedHostMiddleware:
-    """Refuse any HTTP request whose Host header does not exactly match `allowed_host`."""
+    """Refuse any HTTP request whose Host header does not exactly match `allowed_host`.
+
+    For local `chavanni.localhost` servers, Bearer-token calls to `/api/ext/*` and `/mcp`
+    (without cookies) are also allowed on `127.0.0.1` with the same port, because some Linux
+    desktops do not resolve `*.localhost` in glibc/Python without `nss-myhostname`.
+    """
 
     def __init__(self, app: ASGIApp, allowed_host: str) -> None:
         self.app = app
@@ -87,6 +92,33 @@ class AllowedHostMiddleware:
             if normalized.endswith(":80")
             else frozenset({normalized})
         )
+        self._loopback_token_hosts: frozenset[str] = self._compute_loopback_token_hosts(normalized)
+
+    @staticmethod
+    def _compute_loopback_token_hosts(normalized: str) -> frozenset[str]:
+        host, sep, port = normalized.partition(":")
+        if host != "chavanni.localhost":
+            return frozenset()
+        if not sep or port == "80":
+            return frozenset({"127.0.0.1", "127.0.0.1:80"})
+        return frozenset({f"127.0.0.1:{port}"})
+
+    @staticmethod
+    def _is_token_loopback_request(scope: Scope) -> bool:
+        path = scope.get("path", "")
+        if not (path == "/mcp" or path.startswith("/mcp/") or path.startswith("/api/ext/")):
+            return False
+        auth_values: list[str] = []
+        for k, v in scope.get("headers", []):
+            kl = k.lower()
+            if kl == b"cookie":
+                return False
+            if kl == b"authorization":
+                auth_values.append(v.decode("latin-1").strip())
+        if len(auth_values) != 1:
+            return False
+        scheme, sep, token = auth_values[0].partition(" ")
+        return scheme.lower() == "bearer" and bool(sep) and bool(token.strip())
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
@@ -95,7 +127,14 @@ class AllowedHostMiddleware:
                 for k, v in scope.get("headers", [])
                 if k.lower() == b"host"
             ]
-            if len(hosts) != 1 or hosts[0] not in self._allowed:
+            host_ok = len(hosts) == 1 and (
+                hosts[0] in self._allowed
+                or (
+                    hosts[0] in self._loopback_token_hosts
+                    and self._is_token_loopback_request(scope)
+                )
+            )
+            if not host_ok:
                 path = scope.get("path", "")
                 response = PlainTextResponse(
                     "Host not allowed.",

@@ -663,3 +663,119 @@ def test_desktop_helper_backup_skipped_in_sample_mode(
     assert payload["backups_dir"] == str(data_dir / "backups")
     assert not (data_dir / "chavanni.db").exists()
     assert list(second_dir.iterdir()) == []
+
+
+# --- 7. Linux desktop packaging & launcher regressions (issue #275) -----------------------------
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_linux_icon_svg_avoids_fe_drop_shadow_for_librsvg_compat() -> None:
+    import xml.etree.ElementTree as ET
+
+    svg_path = _REPO_ROOT / "desktop" / "assets" / "chavanni-icon.svg"
+    svg_text = svg_path.read_text(encoding="utf-8")
+    assert "feDropShadow" not in svg_text
+    root = ET.fromstring(svg_text)
+    tags = {elem.tag.split("}")[-1] for elem in root.iter()}
+    assert "feDropShadow" not in tags
+    assert {"feGaussianBlur", "feOffset", "feMerge"}.issubset(tags)
+
+
+def test_linux_build_script_precompiles_bytecode() -> None:
+    script = (_REPO_ROOT / "desktop" / "linux" / "build_linux.sh").read_text(encoding="utf-8")
+    assert "-m compileall" in script
+    assert '-name "*.pyc"' not in script
+    assert '-name "__pycache__"' not in script
+
+
+def test_linux_launcher_startup_and_tray_watcher_guards() -> None:
+    src = (_REPO_ROOT / "desktop" / "linux" / "chavanni-desktop.c").read_text(encoding="utf-8")
+    assert "PYTHONDONTWRITEBYTECODE" not in src
+    assert '"desktop-helper", "paths"' not in src
+    assert "g_bus_watch_name_on_connection" in src
+    assert "on_watcher_name_vanished" in src
+    assert "Opening Chavanni…" in src
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux shell installer test")
+def test_linux_install_sh_empty_prefix_and_missing_prefix_arg(tmp_path: Path) -> None:
+    install_sh = _REPO_ROOT / "desktop" / "linux" / "install.sh"
+
+    # Build a minimal extracted portable bundle directory.
+    bundle = tmp_path / "bundle"
+    (bundle / "bin").mkdir(parents=True)
+    launcher = bundle / "bin" / "chavanni-desktop"
+    launcher.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    (bundle / "python" / "bin").mkdir(parents=True)
+    (bundle / "share" / "icons" / "hicolor" / "256x256" / "apps").mkdir(parents=True)
+    (bundle / "share" / "icons" / "hicolor" / "256x256" / "apps" / "chavanni.png").write_bytes(b"")
+    copied_install = bundle / "install.sh"
+    copied_install.write_text(install_sh.read_text(encoding="utf-8"), encoding="utf-8")
+    copied_install.chmod(0o755)
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "XDG_DATA_HOME": str(fake_home / ".local" / "share"),
+        "XDG_CONFIG_HOME": str(fake_home / ".config"),
+    }
+
+    # 1. --prefix without a value prints a clean error, not an unbound variable crash.
+    missing_val = subprocess.run(
+        ["bash", str(copied_install), "--prefix"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert missing_val.returncode != 0
+    assert "unbound variable" not in missing_val.stderr
+    assert "--prefix requires a directory argument" in missing_val.stderr
+
+    # 2. Existing empty directory is accepted.
+    empty_prefix = fake_home / "apps" / "empty"
+    empty_prefix.mkdir(parents=True)
+    ok_empty = subprocess.run(
+        ["bash", str(copied_install), "--prefix", str(empty_prefix)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert ok_empty.returncode == 0, ok_empty.stderr
+    assert (empty_prefix / "bin" / "chavanni-desktop").is_file()
+    assert (empty_prefix / ".chavanni-desktop-install").is_file()
+
+    # 3. Re-running into the installed prefix (with marker) upgrades cleanly.
+    ok_upgrade = subprocess.run(
+        ["bash", str(copied_install), f"--prefix={empty_prefix}"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert ok_upgrade.returncode == 0, ok_upgrade.stderr
+
+    # 4. Existing non-empty directory without marker is still refused.
+    unrelated = fake_home / "apps" / "unrelated"
+    unrelated.mkdir(parents=True)
+    (unrelated / "keep.txt").write_text("do not delete", encoding="utf-8")
+    refused = subprocess.run(
+        ["bash", str(copied_install), "--prefix", str(unrelated)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert refused.returncode != 0
+    assert "Refusing to delete existing non-empty directory" in refused.stderr
+    assert (unrelated / "keep.txt").is_file()

@@ -331,6 +331,7 @@ typedef struct {
     ServerState server_state;
 
     /* Background operations */
+    gboolean is_opening_browser;
     gboolean is_backing_up;
     gboolean is_checking_update;
     gchar *pending_release_url;
@@ -349,6 +350,7 @@ typedef struct {
     void *indicator;
 
     GDBusConnection *dbus;
+    guint dbus_watcher_name_id;
     guint dbus_reg_sub_id;
     guint dbus_unreg_sub_id;
     gboolean tray_host_registered;
@@ -399,7 +401,6 @@ static void open_folder(ChavanniApp *app, const gchar *path);
 
 static gchar **build_python_envp(void) {
     gchar **envp = g_get_environ();
-    envp = g_environ_setenv(envp, "PYTHONDONTWRITEBYTECODE", "1", TRUE);
     envp = g_environ_unsetenv(envp, "PYTHONPATH");
     envp = g_environ_unsetenv(envp, "PYTHONHOME");
     envp = g_environ_unsetenv(envp, "VIRTUAL_ENV");
@@ -666,7 +667,6 @@ static void run_python_async(ChavanniApp *app,
     GPtrArray *argv = g_ptr_array_new();
     g_ptr_array_add(argv, (gpointer)app->python_path);
     g_ptr_array_add(argv, (gpointer)"-I");
-    g_ptr_array_add(argv, (gpointer)"-B");
     g_ptr_array_add(argv, (gpointer)"-m");
     g_ptr_array_add(argv, (gpointer)"chavanni");
     if (extra_args) {
@@ -738,8 +738,30 @@ static void run_python_async(ChavanniApp *app,
 }
 
 /* -------------------------------------------------------------------------
- * Path resolution (self exe, bundled Python, desktop-helper paths)
+ * Path resolution (self exe, bundled Python, data/config dirs without Python spawn)
  * ------------------------------------------------------------------------- */
+
+static gchar *expand_env_dir(const gchar *env_name, const gchar *default_path) {
+    const gchar *raw = g_getenv(env_name);
+    if (!raw) {
+        return g_strdup(default_path);
+    }
+    gchar *trimmed = g_strstrip(g_strdup(raw));
+    if (trimmed[0] == '\0') {
+        g_free(trimmed);
+        return g_strdup(default_path);
+    }
+    if (strcmp(trimmed, "~") == 0) {
+        g_free(trimmed);
+        return g_strdup(g_get_home_dir());
+    }
+    if (g_str_has_prefix(trimmed, "~/")) {
+        gchar *expanded = g_build_filename(g_get_home_dir(), trimmed + 2, NULL);
+        g_free(trimmed);
+        return expanded;
+    }
+    return trimmed;
+}
 
 static void resolve_paths(ChavanniApp *app) {
     char exe_buf[PATH_MAX];
@@ -757,59 +779,20 @@ static void resolve_paths(ChavanniApp *app) {
 
     app->python_path = g_build_filename(app->bundle_root, "python", "bin", "python3.12", NULL);
 
+    /* Match chavanni.core.config.Config.load_paths() directly in C so the tray/window
+     * appears immediately without waiting for a synchronous Python subprocess. */
     const gchar *home = g_get_home_dir();
-    app->data_dir = g_build_filename(home, ".local", "share", "chavanni", NULL);
-    app->config_dir = g_build_filename(home, ".config", "chavanni", NULL);
+    gchar *default_data = g_build_filename(home, ".local", "share", "chavanni", NULL);
+    gchar *default_config = g_build_filename(home, ".config", "chavanni", NULL);
+    app->data_dir = expand_env_dir("CHAVANNI_DATA_DIR", default_data);
+    app->config_dir = expand_env_dir("CHAVANNI_CONFIG_DIR", default_config);
+    g_free(default_data);
+    g_free(default_config);
+
     app->backups_dir = g_build_filename(app->data_dir, "backups", NULL);
     app->logs_dir = g_build_filename(app->data_dir, "logs", NULL);
-    app->app_version = g_strdup("0.0.0");
-
-    /* Query bundled Python so CHAVANNI_DATA_DIR / CHAVANNI_CONFIG_DIR overrides are honored */
-    gchar *argv[] = {
-        app->python_path, "-I", "-B", "-m", "chavanni", "desktop-helper", "paths", NULL
-    };
-    gchar **envp = build_python_envp();
-    gchar *stdout_buf = NULL;
-    gchar *stderr_buf = NULL;
-    gint wait_status = 0;
-    GError *err = NULL;
-
-    gboolean ok = g_spawn_sync(
-        NULL, argv, envp, G_SPAWN_DEFAULT, NULL, NULL,
-        &stdout_buf, &stderr_buf, &wait_status, &err
-    );
-    g_strfreev(envp);
-
-    if (ok && g_spawn_check_wait_status(wait_status, NULL) && stdout_buf) {
-        const char *end = stdout_buf + strlen(stdout_buf);
-        gchar *v = NULL;
-        if ((v = json_get_string(stdout_buf, end, "data_dir")) != NULL) {
-            g_free(app->data_dir);
-            app->data_dir = v;
-        }
-        if ((v = json_get_string(stdout_buf, end, "config_dir")) != NULL) {
-            g_free(app->config_dir);
-            app->config_dir = v;
-        }
-        if ((v = json_get_string(stdout_buf, end, "backups_dir")) != NULL) {
-            g_free(app->backups_dir);
-            app->backups_dir = v;
-        }
-        if ((v = json_get_string(stdout_buf, end, "logs_dir")) != NULL) {
-            g_free(app->logs_dir);
-            app->logs_dir = v;
-        }
-        if ((v = json_get_string(stdout_buf, end, "version")) != NULL && v[0] != '\0') {
-            g_free(app->app_version);
-            app->app_version = v;
-        } else {
-            g_free(v);
-        }
-    }
-
-    g_clear_error(&err);
-    g_free(stdout_buf);
-    g_free(stderr_buf);
+    /* Populated as soon as `chavanni start --status-fd` emits its `starting` event. */
+    app->app_version = g_strdup("");
 }
 
 /* -------------------------------------------------------------------------
@@ -1260,7 +1243,6 @@ static void start_server(ChavanniApp *app, gboolean no_browser) {
     GPtrArray *argv = g_ptr_array_new();
     g_ptr_array_add(argv, (gpointer)app->python_path);
     g_ptr_array_add(argv, (gpointer)"-I");
-    g_ptr_array_add(argv, (gpointer)"-B");
     g_ptr_array_add(argv, (gpointer)"-m");
     g_ptr_array_add(argv, (gpointer)"chavanni");
     g_ptr_array_add(argv, (gpointer)"start");
@@ -1375,6 +1357,8 @@ static gboolean is_process_alive(pid_t pid) {
     return errno == EPERM;
 }
 
+static void set_feedback_text(ChavanniApp *app, const gchar *text);
+
 static void on_open_chavanni_done(ChavanniApp *app,
                                   gint exit_code,
                                   const gchar *stdout_str,
@@ -1382,6 +1366,9 @@ static void on_open_chavanni_done(ChavanniApp *app,
                                   gpointer user_data) {
     (void)stdout_str;
     (void)user_data;
+    app->is_opening_browser = FALSE;
+    set_feedback_text(app, "");
+    sync_ui_state(app);
     if (exit_code != 0) {
         gchar *trimmed = g_strstrip(g_strdup(stderr_str ? stderr_str : ""));
         gchar *lower = g_ascii_strdown(trimmed, -1);
@@ -1407,6 +1394,9 @@ static void on_open_chavanni_done(ChavanniApp *app,
 }
 
 static void open_chavanni(ChavanniApp *app) {
+    if (app->is_opening_browser || app->is_quitting) {
+        return;
+    }
     if (app->server_state == STATE_STOPPED || app->server_state == STATE_FAILED) {
         start_server(app, FALSE);
         return;
@@ -1419,6 +1409,9 @@ static void open_chavanni(ChavanniApp *app) {
         start_server(app, FALSE);
         return;
     }
+    app->is_opening_browser = TRUE;
+    set_feedback_text(app, "Opening Chavanni in your browser…");
+    sync_ui_state(app);
     const gchar *args[] = { "start", "--reopen-only", NULL };
     run_python_async(app, args, on_open_chavanni_done, NULL);
 }
@@ -1550,6 +1543,12 @@ static void on_update_check_done(ChavanniApp *app,
     gboolean has_update_flag = (exit_code == 0) && json_get_bool(s, end, "update_available", &update_avail);
     gboolean disabled = FALSE;
     json_get_bool(s, end, "disabled", &disabled);
+    gchar *current_ver = json_get_string(s, end, "current_version");
+    if (current_ver && current_ver[0] && (!app->app_version || !app->app_version[0])) {
+        g_free(app->app_version);
+        app->app_version = g_strdup(current_ver);
+    }
+    g_free(current_ver);
     gchar *latest = json_get_string(s, end, "latest_version");
     gchar *release_url = json_get_string(s, end, "release_url");
     gchar *err_msg = json_get_string(s, end, "error");
@@ -1708,17 +1707,24 @@ static void sync_ui_state(ChavanniApp *app) {
         status_text = g_strdup("Chavanni — Stopping…");
         quit_label = app->owns_server ? "Quit Chavanni" : "Quit Launcher";
     } else {
+        gboolean has_ver = (app->app_version && app->app_version[0] != '\0');
         switch (app->server_state) {
             case STATE_STARTING:
-                status_text = g_strdup_printf("Chavanni v%s — Starting…", app->app_version);
+                status_text = has_ver
+                    ? g_strdup_printf("Chavanni v%s — Starting…", app->app_version)
+                    : g_strdup("Chavanni — Starting…");
                 quit_label = "Quit Chavanni";
                 break;
             case STATE_RUNNING_OWNED:
-                status_text = g_strdup_printf("Chavanni v%s — Running", app->app_version);
+                status_text = has_ver
+                    ? g_strdup_printf("Chavanni v%s — Running", app->app_version)
+                    : g_strdup("Chavanni — Running");
                 quit_label = "Quit Chavanni";
                 break;
             case STATE_RUNNING_EXTERNAL:
-                status_text = g_strdup_printf("Chavanni v%s — Running (started externally)", app->app_version);
+                status_text = has_ver
+                    ? g_strdup_printf("Chavanni v%s — Running (started externally)", app->app_version)
+                    : g_strdup("Chavanni — Running (started externally)");
                 quit_label = "Quit Launcher";
                 break;
             case STATE_STOPPED:
@@ -1735,6 +1741,7 @@ static void sync_ui_state(ChavanniApp *app) {
     }
 
     gboolean interactive = !app->is_quitting;
+    const gchar *open_label = app->is_opening_browser ? "Opening Chavanni…" : "Open Chavanni";
     const gchar *backup_label = app->is_backing_up ? "Backing up…" : "Back up now";
     const gchar *check_upd_label = app->is_checking_update ? "Checking for updates…" : "Check for updates";
 
@@ -1749,7 +1756,8 @@ static void sync_ui_state(ChavanniApp *app) {
         gtk_menu_item_set_label(GTK_MENU_ITEM(app->menu_status_item), status_text);
     }
     if (app->menu_open_item) {
-        gtk_widget_set_sensitive(app->menu_open_item, interactive);
+        gtk_menu_item_set_label(GTK_MENU_ITEM(app->menu_open_item), open_label);
+        gtk_widget_set_sensitive(app->menu_open_item, interactive && !app->is_opening_browser);
     }
     if (app->menu_start_item) {
         gtk_widget_set_visible(app->menu_start_item, show_start);
@@ -1783,7 +1791,8 @@ static void sync_ui_state(ChavanniApp *app) {
         g_free(markup);
     }
     if (app->win_open_btn) {
-        gtk_widget_set_sensitive(app->win_open_btn, interactive);
+        gtk_button_set_label(GTK_BUTTON(app->win_open_btn), open_label);
+        gtk_widget_set_sensitive(app->win_open_btn, interactive && !app->is_opening_browser);
     }
     if (app->win_start_btn) {
         gtk_widget_set_visible(app->win_start_btn, show_start);
@@ -2140,6 +2149,28 @@ static void on_tray_host_signal(GDBusConnection *connection,
     update_tray_mode(app);
 }
 
+static void on_watcher_name_appeared(GDBusConnection *connection,
+                                     const gchar *name,
+                                     const gchar *name_owner,
+                                     gpointer user_data) {
+    (void)connection;
+    (void)name;
+    (void)name_owner;
+    ChavanniApp *app = (ChavanniApp *)user_data;
+    app->tray_host_registered = query_status_notifier_host_registered(app->dbus);
+    update_tray_mode(app);
+}
+
+static void on_watcher_name_vanished(GDBusConnection *connection,
+                                     const gchar *name,
+                                     gpointer user_data) {
+    (void)connection;
+    (void)name;
+    ChavanniApp *app = (ChavanniApp *)user_data;
+    app->tray_host_registered = FALSE;
+    update_tray_mode(app);
+}
+
 static void init_dbus_tray_monitor(ChavanniApp *app) {
     GError *err = NULL;
     app->dbus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
@@ -2150,6 +2181,19 @@ static void init_dbus_tray_monitor(ChavanniApp *app) {
     }
 
     app->tray_host_registered = query_status_notifier_host_registered(app->dbus);
+
+    /* Watch the StatusNotifierWatcher bus name owner so if the tray daemon/panel
+     * exits or crashes (without emitting StatusNotifierHostUnregistered), we
+     * immediately fall back to showing the control window. */
+    app->dbus_watcher_name_id = g_bus_watch_name_on_connection(
+        app->dbus,
+        "org.kde.StatusNotifierWatcher",
+        G_BUS_NAME_WATCHER_FLAGS_NONE,
+        on_watcher_name_appeared,
+        on_watcher_name_vanished,
+        app,
+        NULL
+    );
 
     app->dbus_reg_sub_id = g_dbus_connection_signal_subscribe(
         app->dbus,
@@ -2193,6 +2237,7 @@ static void update_tray_mode(ChavanniApp *app) {
         }
         if (app->window) {
             gtk_widget_show(app->window);
+            gtk_window_present(GTK_WINDOW(app->window));
             sync_ui_state(app);
         }
     }
@@ -2254,6 +2299,10 @@ static void on_app_shutdown(GApplication *gapp, gpointer user_data) {
     (void)gapp;
     ChavanniApp *app = (ChavanniApp *)user_data;
 
+    if (app->dbus_watcher_name_id) {
+        g_bus_unwatch_name(app->dbus_watcher_name_id);
+        app->dbus_watcher_name_id = 0;
+    }
     if (app->dbus) {
         if (app->dbus_reg_sub_id) {
             g_dbus_connection_signal_unsubscribe(app->dbus, app->dbus_reg_sub_id);
