@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 from urllib.parse import parse_qs
 
@@ -11,11 +12,12 @@ from fastapi import (
     Request,
     Response,
 )
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.install_kind import install_kind
 from chavanni.web.auth import (
+    START_SIGNIN_PREFIX,
     begin_authentication,
     begin_registration,
     check_origin,
@@ -27,6 +29,7 @@ from chavanni.web.auth import (
     has_exact_rp_passkeys,
     has_legacy_null_passkeys,
     passkeys_for_rp,
+    redeem_cli_signin_code,
     redeem_start_signin_code,
     set_session_cookie,
     verify_recovery_key,
@@ -82,6 +85,105 @@ def auth_status(request: Request, response: Response, conn: RealDbDep) -> AuthSt
         launch_mode=launch_mode,
         is_desktop_app=install_kind() == "app",
         has_legacy_passkeys=has_legacy,
+    )
+
+
+@router.get("/api/auth/signin", tags=["auth"])
+def auth_cli_signin_page(code: str = "") -> HTMLResponse:
+    """Render a confirmation form for a one-time `chavanni auth create-session` link.
+
+    Using GET -> POST prevents link previews or browser prefetches from consuming the one-time code.
+    """
+    cleaned = code.strip()
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    if not cleaned.startswith(START_SIGNIN_PREFIX):
+        return HTMLResponse(
+            content=(
+                "<!doctype html>"
+                '<html lang="en"><head><meta charset="utf-8">'
+                "<title>Invalid sign-in link</title></head>"
+                "<body><h1>Invalid sign-in link</h1>"
+                "<p>This sign-in link is missing a valid code. Run "
+                "<code>chavanni auth create-session</code> to get a fresh link.</p>"
+                '<p><a href="/">Go to Chavanni</a></p></body></html>'
+            ),
+            status_code=400,
+            headers=headers,
+        )
+    escaped_code = html.escape(cleaned, quote=True)
+    return HTMLResponse(
+        content=(
+            "<!doctype html>"
+            '<html lang="en"><head><meta charset="utf-8">'
+            "<title>Sign in to Chavanni</title></head>"
+            "<body><h1>Sign in to Chavanni</h1>"
+            "<p>Use this one-time link to start a full session in this browser.</p>"
+            '<form method="post" action="/api/auth/signin">'
+            f'<input type="hidden" name="code" value="{escaped_code}">'
+            '<button type="submit">Sign in to Chavanni</button>'
+            "</form></body></html>"
+        ),
+        status_code=200,
+        headers=headers,
+    )
+
+
+@router.post("/api/auth/signin", tags=["auth"])
+async def auth_cli_signin_redeem(request: Request, conn: RealDbDep) -> Response:
+    cfg = get_real_config(request)
+    check_origin(request, cfg)
+    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    is_json = content_type == "application/json"
+    is_form = content_type == "application/x-www-form-urlencoded"
+    if not is_json and not is_form:
+        raise HTTPException(
+            status_code=415,
+            detail="Expected application/x-www-form-urlencoded or application/json.",
+        )
+
+    code = ""
+    if is_json:
+        try:
+            payload = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail="Invalid JSON body.") from exc
+        if isinstance(payload, dict) and isinstance(payload.get("code"), str):
+            code = payload["code"]
+    else:
+        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        values = parse_qs(raw_body, keep_blank_values=True).get("code")
+        if values:
+            code = values[0]
+
+    sess = redeem_cli_signin_code(
+        conn,
+        code,
+        user_agent=request.headers.get("user-agent"),
+    )
+    if sess is not None:
+        resp: Response = (
+            JSONResponse({"authenticated": True})
+            if is_json
+            else RedirectResponse(url="/", status_code=303)
+        )
+        set_session_cookie(resp, cfg, sess)
+        return resp
+
+    reserve_attempt(request, AuthRateLimits.START_SIGNIN)
+    if is_json:
+        raise HTTPException(status_code=403, detail="Sign-in link is invalid or expired.")
+    return HTMLResponse(
+        content=(
+            "<!doctype html>"
+            '<html lang="en"><head><meta charset="utf-8">'
+            "<title>Sign-in link expired</title></head>"
+            "<body><h1>Sign-in link expired</h1>"
+            "<p>This sign-in link is invalid or has expired. Run "
+            "<code>chavanni auth create-session</code> again to get a fresh link.</p>"
+            '<p><a href="/">Go to Chavanni</a></p></body></html>'
+        ),
+        status_code=403,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
 

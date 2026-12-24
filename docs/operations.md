@@ -152,7 +152,9 @@ Restore checks that the file is readable SQLite, passes `PRAGMA integrity_check`
 
 Set it in **Settings → Sync & Backups** (or `backup_second_dir` with `confirm_backup_second_dir` via `PATCH /api/settings/preferences`). It is unavailable in sample mode.
 
-A `.chavanni-backup-folder` marker carrying this installation's id is written **only once** when you save and confirm the folder. Afterwards a missing marker is always a failure, so an unmounted drive cannot silently receive copies. Re-save and confirm to mark a new drive. The data folder, config folder, `backups/`, and folders inside them are refused; same-drive or missing folders save with a visible warning. Another installation's folder is refused unless you explicitly choose **Use this folder for this installation**; its copies are untouched. If the folder is unavailable, unmarked, full, or read-only, the local backup still succeeds and Settings/Quality show the warning and latest good copy.
+A `.chavanni-backup-folder` marker carrying this installation's id is written **only once** when you save and confirm the folder. Afterwards a missing marker is always a failure, so an unmounted drive cannot silently receive copies. Re-save and confirm to mark a new drive. The data folder, config folder, `backups/`, and folders inside them are refused; same-drive, container-only, or missing folders save with a visible warning. Another installation's folder is refused unless you explicitly choose **Use this folder for this installation**; its copies are untouched. If the folder is unavailable, unmarked, full, or read-only, the local backup still succeeds and Settings/Quality show the warning and latest good copy.
+
+In Docker Compose, bind-mount the external drive into **both** `web` and `scheduler` (for example under `x-chavanni-common` in `docker-compose.yml`) before configuring the container path in Settings. A path that exists only inside the container filesystem (such as an unmounted `/mnt`) is lost when the container is recreated or upgraded and cannot be written by `scheduler`.
 
 ### Raw statements
 
@@ -186,7 +188,7 @@ docker compose up -d
 
 Everything is decrypted and checked (database integrity/schema, manifest, master key, statement names, size) before touching live data. Existing data is refused unless `--yes` is given; with `--yes`, current state is saved to `backups/pre-restore/` first. Raw statements restore with private modes. Restoring the master key makes saved CAS passwords work again.
 
-Passkeys depend on the WebAuthn relying party (`localhost` or the configured hostname). Restored at the same address they work as before; after a hostname change use the recovery key under **Settings → Security & Secrets**, or `chavanni auth create-session` to register a new passkey.
+Passkeys depend on the WebAuthn relying party (`localhost` or the configured hostname). Restored at the same address they work as before; after a hostname change use the recovery key under **Settings → Security & Secrets**, or run `chavanni auth create-session` to print a one-time sign-in link and register a new passkey.
 
 ## Security and access
 

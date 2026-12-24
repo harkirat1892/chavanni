@@ -60,6 +60,7 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
   };
 
   const hasProblem = status?.status === "failed" || status?.status === "unavailable";
+  const inContainerFs = Boolean(status?.in_container_fs);
   return (
     <div className="cv-card p-5 space-y-3 text-[13px]">
       <div className="space-y-1">
@@ -139,7 +140,7 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
       {status && status.status !== "not_configured" && (
         <div
           className={`rounded-[2px] border p-3 space-y-1.5 ${
-            hasProblem
+            hasProblem || inContainerFs
               ? "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60"
               : "border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)]"
           }`}
@@ -152,6 +153,11 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
                 <AlertTriangle className="w-3 h-3" />
                 <span>{status.status === "unavailable" ? "Unavailable" : "Backup failed"}</span>
+              </span>
+            ) : inContainerFs ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
+                <AlertTriangle className="w-3 h-3" />
+                <span>Container only</span>
               </span>
             ) : status.status === "ok" ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-gain)]/45 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[10.5px] font-semibold whitespace-nowrap">
@@ -189,7 +195,16 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
               {status.last_attempt_status ? ` · ${status.last_attempt_status}` : ""}
             </div>
           )}
-          {status.same_device && (
+          {inContainerFs && (
+            <div className="rounded-[2px] border border-[var(--cv-warning)]/50 bg-[var(--cv-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--cv-warning)] leading-relaxed">
+              This folder is inside the container&apos;s own filesystem, not a mounted host drive.
+              Backups here are lost on container upgrade and invisible to the scheduler container.
+              Mount the backup drive into both <span className="font-mono-code">web</span> and{" "}
+              <span className="font-mono-code">scheduler</span> in{" "}
+              <span className="font-mono-code">docker-compose.yml</span>.
+            </div>
+          )}
+          {!inContainerFs && status.same_device && (
             <div className="rounded-[2px] border border-[var(--cv-warning)]/50 bg-[var(--cv-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--cv-warning)] leading-relaxed">
               Same disk as the data folder. One disk failure loses both copies. A separate mounted drive is safer.
             </div>

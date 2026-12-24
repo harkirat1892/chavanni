@@ -1421,6 +1421,7 @@ class SecondBackupFolderDto(BaseModel):
     last_attempt_at: str | None = None
     last_attempt_status: str | None = None
     same_device: bool | None = None
+    in_container_fs: bool = False
 
 
 class DataHealthBackupDto(BaseModel):

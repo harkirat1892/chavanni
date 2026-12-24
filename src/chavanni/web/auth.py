@@ -45,6 +45,8 @@ SESSION_TTL = timedelta(days=7)
 BOOTSTRAP_TTL = timedelta(minutes=15)
 CHALLENGE_TTL = timedelta(minutes=5)
 START_SIGNIN_TTL = timedelta(seconds=60)
+CLI_SIGNIN_TTL = timedelta(minutes=15)
+CLI_SIGNIN_INSTANCE_ID = "cli-signin"
 START_SIGNIN_PREFIX = "chvs_"
 LOCAL_START_HOST = "chavanni.localhost"
 
@@ -98,11 +100,12 @@ def issue_start_signin_code(
     instance_id: str,
     *,
     handoff_file: str | None = None,
+    ttl: timedelta = START_SIGNIN_TTL,
 ) -> str:
-    """Create a 60-second single-use local start sign-in code bound to `instance_id`."""
+    """Create a short-lived single-use sign-in code bound to `instance_id`."""
     raw = f"{START_SIGNIN_PREFIX}{secrets.token_urlsafe(32)}"
     now = datetime.now(UTC)
-    exp = now + START_SIGNIN_TTL
+    exp = now + ttl
     with write_tx(conn):
         conn.execute("DELETE FROM start_signin_codes WHERE expires_at <= ?", (now.isoformat(),))
         conn.execute(
@@ -114,6 +117,27 @@ def issue_start_signin_code(
             (_hash_token(raw), instance_id, handoff_file, now.isoformat(), exp.isoformat()),
         )
     return raw
+
+
+def issue_cli_signin_code(conn: sqlite3.Connection) -> str:
+    """Create a 15-minute single-use sign-in code for `chavanni auth create-session`."""
+    return issue_start_signin_code(conn, CLI_SIGNIN_INSTANCE_ID, ttl=CLI_SIGNIN_TTL)
+
+
+def redeem_cli_signin_code(
+    conn: sqlite3.Connection,
+    code: str,
+    *,
+    user_agent: str | None,
+) -> SessionInfo | None:
+    """Atomically consume a CLI sign-in code and return a new full session."""
+    return redeem_start_signin_code(
+        conn,
+        code,
+        instance_id=CLI_SIGNIN_INSTANCE_ID,
+        user_agent=user_agent,
+        locks_dir=None,
+    )
 
 
 # Browsers installed as snaps can't open files in hidden folders, and the data folder usually is

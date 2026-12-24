@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import os
 import platform
 import re
@@ -25,10 +26,14 @@ from chavanni.core.log_redaction import (
     redact_text,
     register_known_prans,
 )
+from chavanni.core.permissions import PRIVATE_FILE_MODE, ensure_private_dir
 
 RING_BUFFER_MAXLEN = 1500
 LOG_FILE_TAIL_BYTES = 256 * 1024
+SCHEDULER_LOG_FILENAME = "scheduler.log"
+SCHEDULER_LOG_MAX_BYTES = 256 * 1024
 DIAGNOSTICS_JOB_RUNS_LIMIT = 15
+_ISO_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
 # Sensitive header patterns (handles plain HTTP headers and quoted JSON/Python dict representations)
 _AUTH_BEARER_RE = re.compile(
@@ -180,6 +185,77 @@ def ensure_ring_handler_attached() -> DiagnosticsRingHandler:
     return handler
 
 
+def scheduler_log_path(config: Config) -> Path:
+    """Shared redacted log file written by standalone `chavanni scheduler` processes."""
+    return config.data_dir / "logs" / SCHEDULER_LOG_FILENAME
+
+
+class _ScrubbingRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """Rotating file handler that scrubs every emitted line before writing it to disk."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        formatted = super().format(record)
+        return "\n".join(scrub_diagnostic_line(ln) for ln in (formatted.splitlines() or [""]))
+
+
+def attach_scheduler_log_file(config: Config) -> logging.Handler | None:
+    """Attach a private rotating log file handler to `chavanni.scheduler` for cross-process diagnostics."""
+    log_path = scheduler_log_path(config)
+    try:
+        ensure_private_dir(log_path.parent)
+        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, PRIVATE_FILE_MODE)
+        try:
+            os.fchmod(fd, PRIVATE_FILE_MODE)
+        finally:
+            os.close(fd)
+        handler = _ScrubbingRotatingFileHandler(
+            log_path,
+            maxBytes=SCHEDULER_LOG_MAX_BYTES,
+            backupCount=1,
+            encoding="utf-8",
+        )
+    except OSError:
+        return None
+    handler.setLevel(logging.INFO)
+    handler.addFilter(PanRedactingFilter())
+    handler.setFormatter(
+        logging.Formatter(
+            fmt="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%S",
+        )
+    )
+    sched_logger = logging.getLogger("chavanni.scheduler")
+    if sched_logger.level == logging.NOTSET or sched_logger.level > logging.INFO:
+        sched_logger.setLevel(logging.INFO)
+    sched_logger.addHandler(handler)
+    return handler
+
+
+def detach_scheduler_log_file(handler: logging.Handler | None) -> None:
+    if handler is None:
+        return
+    sched_logger = logging.getLogger("chavanni.scheduler")
+    sched_logger.removeHandler(handler)
+    try:
+        handler.close()
+    except OSError:
+        pass
+
+
+def _merge_log_streams(primary: list[str], secondary: list[str]) -> list[str]:
+    """Merge two timestamped log streams chronologically while keeping multiline records intact."""
+    tagged: list[tuple[str, int, int, str]] = []
+    for stream_idx, lines in enumerate((primary, secondary)):
+        last_ts = ""
+        for line_idx, line in enumerate(lines):
+            m = _ISO_PREFIX_RE.match(line)
+            if m:
+                last_ts = m.group(1)
+            tagged.append((last_ts, stream_idx, line_idx, line))
+    tagged.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in tagged]
+
+
 def _load_known_identifiers(real_config: Config) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Read PANs and NPS PRANs from the real DB read-only for defense-in-depth scrubbing."""
     try:
@@ -263,7 +339,13 @@ def read_diagnostic_logs(
             source_label = "Log file"
 
     if raw_lines is None:
-        raw_lines = get_diagnostics_ring_handler().snapshot()
+        web_lines = get_diagnostics_ring_handler().snapshot()
+        sched_lines = _tail_log_file(scheduler_log_path(real_config))
+        if sched_lines:
+            raw_lines = _merge_log_streams(web_lines, sched_lines)
+            source_label = "In-memory log buffer + scheduler log"
+        else:
+            raw_lines = web_lines
 
     total_available = len(raw_lines)
     truncated = total_available > limit

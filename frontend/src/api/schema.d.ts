@@ -38,6 +38,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/signin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Auth Cli Signin Page
+         * @description Render a confirmation form for a one-time `chavanni auth create-session` link.
+         *
+         *     Using GET -> POST prevents link previews or browser prefetches from consuming the one-time code.
+         */
+        get: operations["auth_cli_signin_page_api_auth_signin_get"];
+        put?: never;
+        /** Auth Cli Signin Redeem */
+        post: operations["auth_cli_signin_redeem_api_auth_signin_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/start-signin": {
         parameters: {
             query?: never;
@@ -9042,6 +9065,11 @@ export interface components {
             last_attempt_status?: string | null;
             /** Same Device */
             same_device?: boolean | null;
+            /**
+             * In Container Fs
+             * @default false
+             */
+            in_container_fs: boolean;
         };
         /** SecretSetRequest */
         SecretSetRequest: {
@@ -10006,6 +10034,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthStatusResponse"];
+                };
+            };
+        };
+    };
+    auth_cli_signin_page_api_auth_signin_get: {
+        parameters: {
+            query?: {
+                code?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auth_cli_signin_redeem_api_auth_signin_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

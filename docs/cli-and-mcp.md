@@ -22,7 +22,7 @@ Data commands default to real data and print `Data source: real data (...)`; pas
 | `chavanni run <job>` | Run one job: `sync-nav`, `sync-nps-nav`, `sync-bhavcopy`, `sync-corporate-actions`, `propose-corporate-actions`, `sync-historical-nav`, `sync-historical-equity`, `sync-equity-metadata`, `sync-mf-portfolios`, `sync-benchmark`, `sync-all`, `evaluate-alerts`, `deliver-alerts`, `run-plugins`, or `backup`. |
 | `chavanni backfill-corporate-actions --from YYYY-MM-DD --to YYYY-MM-DD [--delay 0.25]` | Owner-started historical backfill of NSE PR corporate-action archives (requires corporate-action data sync to be enabled; on by default; refuses `--sample`). |
 | `chavanni secret set <name>` / `chavanni secret list` | Store a secret from an interactive prompt (AES-256-GCM encrypted) or list secret names. `list` is read-only. |
-| `chavanni auth bootstrap` / `chavanni auth create-session` | Issue a 15-minute single-use passkey bootstrap token or create a local full session ID. |
+| `chavanni auth bootstrap` / `chavanni auth create-session` | Issue a 15-minute single-use passkey bootstrap token or print a one-time sign-in link (`--raw` prints only a session cookie ID). |
 | `chavanni ext test <folder>` | Check a plugin's `manifest.toml` and run it on sample data. |
 | `chavanni export-openapi --output <path>` | Write the FastAPI OpenAPI JSON schema without opening the database. |
 | `chavanni seed-demo` | Seed a made-up two-PAN family portfolio into the **real** ledger unless `--sample` is passed. |

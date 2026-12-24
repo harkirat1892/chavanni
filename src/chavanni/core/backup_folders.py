@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from chavanni.core.install_kind import restore_command
+from chavanni.core.install_kind import is_in_docker, restore_command
 from chavanni.core.installation import installation_id
 from chavanni.core.permissions import PRIVATE_DIR_MODE, PRIVATE_FILE_MODE
 
@@ -137,6 +137,16 @@ def _folder_on_same_drive(folder: Path, config: Config) -> bool:
         return False
 
 
+def folder_on_container_rootfs(folder: Path) -> bool:
+    """True when running in Docker and `folder` sits on the container's own root filesystem."""
+    if not is_in_docker():
+        return False
+    try:
+        return folder.stat().st_dev == Path("/").stat().st_dev
+    except OSError:
+        return False
+
+
 def configure_second_backup_folder(
     config: Config, value: str, *, confirm: bool
 ) -> tuple[str, str | None]:
@@ -211,7 +221,14 @@ def configure_second_backup_folder(
             f"Could not write the Chavanni marker file in {path}: {exc.strerror or exc}. "
             "Check that the folder is writable."
         ) from exc
-    if _folder_on_same_drive(path, config):
+    if folder_on_container_rootfs(path):
+        warning = (
+            f"The second backup folder {path} is inside the container's own filesystem, not a "
+            "mounted host folder. Copies written there will be lost when the container is "
+            "recreated or upgraded, and the scheduler container will not see them. Mount the "
+            "backup drive into both the web and scheduler services in docker-compose.yml."
+        )
+    elif _folder_on_same_drive(path, config):
         warning = (
             f"The second backup folder {path} is on the same disk/drive as the data folder, so one "
             "disk failure would lose both copies. A separate mounted drive is safer."

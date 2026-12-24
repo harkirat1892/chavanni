@@ -260,7 +260,7 @@ export class AppServer {
   }
 
   createSession(): string {
-    const output = this.runCli(["auth", "create-session"]);
+    const output = this.runCli(["auth", "create-session", "--raw"]);
     const lines = output.split(/\r?\n/).filter(Boolean);
     const sid = lines[lines.length - 1]?.trim();
     if (!sid) throw new Error(`No session id in output: ${output}`);

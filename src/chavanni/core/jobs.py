@@ -42,6 +42,10 @@ from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
 log = logging.getLogger(__name__)
 
 
+class JobAlreadyRunningError(RuntimeError):
+    """Raised when a job's flock is already held by another process."""
+
+
 @dataclass(frozen=True, slots=True)
 class JobResult:
     job_name: str
@@ -785,7 +789,7 @@ def run_job(config: Config, job_name: str) -> JobResult:
         try:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError(f"Job '{job_name}' is already running.") from exc
+            raise JobAlreadyRunningError(f"Job '{job_name}' is already running.") from exc
 
         conn = connect_rw(config.db_path)
         started_at = datetime.now(UTC).isoformat()
@@ -876,7 +880,7 @@ def run_corporate_actions_backfill_job(
         try:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError(f"Job '{job_name}' is already running.") from exc
+            raise JobAlreadyRunningError(f"Job '{job_name}' is already running.") from exc
 
         conn = connect_rw(config.db_path)
         started_at = datetime.now(UTC).isoformat()

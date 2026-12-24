@@ -14,6 +14,9 @@ x-chavanni-common: &chavanni-common
   volumes:
     - ${CHAVANNI_HOST_DATA_DIR:-${HOME}/.local/share/chavanni}:/data
     - ${CHAVANNI_HOST_CONFIG_DIR:-${HOME}/.config/chavanni}:/config
+    # Optional second backup drive — mount here (under x-chavanni-common) so both
+    # `web` and `scheduler` share the same mounted folder:
+    # - /media/backup-drive/chavanni:/backups-extra
 
 services:
   web:

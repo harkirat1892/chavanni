@@ -31,6 +31,7 @@ from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import returns_left_out
 from chavanni.core.backup_folders import (
+    folder_on_container_rootfs,
     marker_problem,
     read_second_copy_metadata,
 )
@@ -722,6 +723,7 @@ def second_backup_status(
         "last_attempt_at": None,
         "last_attempt_status": None,
         "same_device": None,
+        "in_container_fs": False,
     }
     if cfg.sample_mode or not configured:
         return out
@@ -770,6 +772,7 @@ def second_backup_status(
         out["same_device"] = folder.stat().st_dev == cfg.data_dir.stat().st_dev
     except OSError:
         out["same_device"] = None
+    out["in_container_fs"] = folder_on_container_rootfs(folder)
     latest, _damaged = _scan_second_backups(folder, installation_id(cfg))
     if latest is not None:
         last_date = date.fromisoformat(str(latest["date"]))

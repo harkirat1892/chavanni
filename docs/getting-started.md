@@ -92,7 +92,7 @@ docker compose up -d --build
 docker compose exec web chavanni auth bootstrap
 ```
 
-Open your configured domain and paste the token. The `web` and `scheduler` services share the same image and host bind mounts; start only the web app with `docker compose up -d web`.
+Open your configured domain and paste the token. The `web` and `scheduler` services share the same image and host bind mounts; start only the web app with `docker compose up -d web`. If you use a second backup folder in **Settings → Sync & Backups**, mount the backup drive into **both** `web` and `scheduler` (under `x-chavanni-common` in `docker-compose.yml`).
 
 Releases publish multi-arch images (`linux/amd64`, `linux/arm64`) at `ghcr.io/shantanugoel/chavanni`, tagged with version, major/minor, and `latest`:
 
@@ -150,7 +150,7 @@ Passkeys bind to a site address, and WebAuthn requires `localhost` or a domain n
    - `CHAVANNI_COOKIE_SECURE=1` — default Secure `__Host-` cookie
 3. Terminate HTTPS on port 443 and forward to `127.0.0.1:8765`. `deploy/Caddyfile` is a Caddy example using Cloudflare DNS-01 so TLS is issued without proxying LAN traffic through the cloud. It needs a Caddy build with the Cloudflare DNS module and a `CLOUDFLARE_API_TOKEN` with DNS edit rights.
 4. Open the HTTPS URL, register a passkey with the bootstrap token, and save the recovery key.
-5. After a hostname change or restore at a different address, sign in with the recovery key under **Settings → Security & Secrets**, or run `chavanni auth create-session` from a host shell and register a new passkey.
+5. After a hostname change or restore at a different address, sign in with the recovery key under **Settings → Security & Secrets**, or run `chavanni auth create-session` from a host shell, open the printed one-time sign-in link, and register a new passkey.
 
 Never expose plain HTTP on a network without a TLS proxy.
 

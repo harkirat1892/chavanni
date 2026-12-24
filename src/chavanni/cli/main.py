@@ -17,6 +17,7 @@ import warnings
 from contextlib import ExitStack
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlencode, urlparse
 
 import httpx
 import uvicorn
@@ -58,6 +59,7 @@ from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import CommitBlockedError, IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.ingest.pipeline.common import commit_blockers
+from chavanni.core.install_kind import is_in_docker
 from chavanni.core.jobs import JOBS, run_corporate_actions_backfill_job, run_job
 from chavanni.core.log_redaction import redact_text, redact_text_keep_example, uvicorn_log_config
 from chavanni.core.permissions import harden_permissions, restrict_process_umask
@@ -75,7 +77,12 @@ from chavanni.core.settings import (
 )
 from chavanni.mcp.server import run_mcp_http, run_mcp_stdio
 from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, issue_bootstrap_token
+from chavanni.web.auth import (
+    _is_ip_address,
+    create_session,
+    issue_bootstrap_token,
+    issue_cli_signin_code,
+)
 from chavanni.web.runtime_state import (
     RuntimeHeartbeat,
     RuntimeRecord,
@@ -293,7 +300,15 @@ def main(argv: list[str] | None = None) -> None:
     p_auth = sub.add_parser("auth", help="Passkey bootstrap & session management")
     auth_sub = p_auth.add_subparsers(dest="auth_cmd", required=True)
     auth_sub.add_parser("bootstrap", help="Issue a 15-minute passkey registration token")
-    auth_sub.add_parser("create-session", help="Create a local full session ID (for QA/automation)")
+    p_auth_sess = auth_sub.add_parser(
+        "create-session",
+        help="Print a one-time sign-in link (or raw session ID with --raw)",
+    )
+    p_auth_sess.add_argument(
+        "--raw",
+        action="store_true",
+        help="Create a session directly and print only its raw cookie value (for QA/automation)",
+    )
 
     p_oa = sub.add_parser("export-openapi", help="Write FastAPI OpenAPI JSON schema")
     p_oa.add_argument("--output", type=Path, required=True)
@@ -499,6 +514,9 @@ def main(argv: list[str] | None = None) -> None:
         ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
+        except OSError as exc:
+            print(f"Error: {_format_data_dir_oserror(cfg, exc)}", file=sys.stderr)
+            raise SystemExit(1) from exc
         return
     if args.command == "pans" or _is_readonly_listing(args):
         # Read-only listings must not create lock folders or files, even when the data folder is
@@ -570,6 +588,11 @@ def main(argv: list[str] | None = None) -> None:
             _emit_start_error_if_needed(str(exc))
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
+        except OSError as exc:
+            msg = _format_data_dir_oserror(cfg, exc)
+            _emit_start_error_if_needed(msg)
+            print(f"Error: {msg}", file=sys.stderr)
+            raise SystemExit(1) from exc
         try:
             _run_command(args, cfg, initial_state, db_lock=db_lock)
         except (
@@ -579,6 +602,9 @@ def main(argv: list[str] | None = None) -> None:
             RuntimeError,
         ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        except OSError as exc:
+            print(f"Error: {_format_data_dir_oserror(cfg, exc)}", file=sys.stderr)
             raise SystemExit(1) from exc
 
 
@@ -860,6 +886,18 @@ def _restore_full(cfg: Config, file: Path, *, allow_overwrite: bool) -> None:
     _print_paused_connections()
 
 
+def _format_data_dir_oserror(cfg: Config, exc: OSError) -> str:
+    """One-line explanation when the data folder cannot be written (e.g. Docker UID mismatch)."""
+    target = cfg.data_dir
+    reason = exc.strerror or str(exc)
+    if is_in_docker():
+        return (
+            f"Cannot write to data folder {target} ({reason}). Check host folder permissions "
+            "or set CHAVANNI_UID and CHAVANNI_GID in .env (use 0 for rootless Docker/Podman)."
+        )
+    return f"Cannot write to data folder {target} ({reason}). Check folder permissions."
+
+
 def _browser_url(host: str, port: int) -> str:
     """The URL to open in a browser; loopback and wildcard binds are reached through localhost."""
     normalized = host.strip().strip("[]").lower()
@@ -868,6 +906,21 @@ def _browser_url(host: str, port: int) -> str:
     if ":" in host and not host.startswith("["):
         return f"http://[{host}]:{port}"
     return f"http://{host}:{port}"
+
+
+def _public_web_url(cfg: Config, *, host: str = "127.0.0.1", port: int = 8765) -> str:
+    """Public URL to open in a browser, honoring CHAVANNI_ORIGIN and configured hostname."""
+    raw_origin = os.environ.get("CHAVANNI_ORIGIN", "").strip().rstrip("/")
+    if raw_origin:
+        parsed = urlparse(raw_origin)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    hostname = cfg.hostname.strip().rstrip(".")
+    if hostname and hostname.lower() != "localhost" and not _is_ip_address(hostname):
+        if cfg.cookie_secure:
+            return f"https://{hostname}"
+        return f"http://{hostname}:{port}"
+    return _browser_url(host, port)
 
 
 def _run_desktop_helper_readonly(args: argparse.Namespace, cfg: Config) -> None:
@@ -1135,20 +1188,22 @@ def _run_command(
                 runtime_port=args.port,
                 heartbeat=heartbeat,
             )
-            url = _browser_url(args.host, args.port)
+            url = _public_web_url(cfg, host=args.host, port=args.port)
             print(f"Chavanni web: open {url} in your browser", flush=True)
-            if not url.startswith("http://localhost:"):
+            parsed_url = urlparse(url)
+            if parsed_url.hostname and _is_ip_address(parsed_url.hostname):
                 print(
                     "Passkeys require localhost or a domain name, never an IP address: set "
                     "CHAVANNI_HOSTNAME/CHAVANNI_RP_ID and use a reverse proxy for remote access.",
                     flush=True,
                 )
+            has_custom_origin = bool(os.environ.get("CHAVANNI_ORIGIN", "").strip())
             uvicorn.run(
                 app,
                 host=args.host,
                 port=args.port,
                 forwarded_allow_ips=args.forwarded_allow_ips,
-                log_config=uvicorn_log_config(localhost_startup_url=True),
+                log_config=uvicorn_log_config(localhost_startup_url=not has_custom_origin),
             )
         finally:
             if heartbeat is not None:
@@ -1523,8 +1578,15 @@ def _run_command(
                 print("One-time passkey bootstrap token (expires in 15 minutes):")
                 print(token)
             elif args.auth_cmd == "create-session":
-                sess = create_session(conn, scope="full", device="Command line")
-                print(sess.session_id)
+                if getattr(args, "raw", False):
+                    sess = create_session(conn, scope="full", device="Command line")
+                    print(sess.session_id)
+                else:
+                    code = issue_cli_signin_code(conn)
+                    base_url = _public_web_url(cfg)
+                    link = f"{base_url}/api/auth/signin?{urlencode({'code': code})}"
+                    print("One-time sign-in link (expires in 15 minutes):")
+                    print(link)
         finally:
             conn.close()
         return

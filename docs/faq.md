@@ -10,11 +10,11 @@ WebAuthn allows only `localhost` or a domain name as the relying party, never an
 
 ### The bootstrap token expired, or I'm locked out of recovery login.
 
-Run `uv run chavanni auth bootstrap` (Docker: `docker compose exec web chavanni auth bootstrap`) for a new 15-minute token. If sign-in is rate-limited, create a full session from a host shell with `uv run chavanni auth create-session` (or restart the web server).
+Run `uv run chavanni auth bootstrap` (Docker: `docker compose exec web chavanni auth bootstrap`) for a new 15-minute token. If sign-in is rate-limited, run `uv run chavanni auth create-session` (Docker: `docker compose exec web chavanni auth create-session`) from a host shell and open the printed one-time sign-in link (or restart the web server).
 
 ### Passkeys stopped working after a hostname change or restore.
 
-Passkeys are tied to the WebAuthn relying party (`localhost` or the configured hostname). Sign in with the recovery key under **Settings → Security & Secrets** to register a new passkey, or create a full session with `uv run chavanni auth create-session` and register one there. Restoring at the same address keeps passkeys working.
+Passkeys are tied to the WebAuthn relying party (`localhost` or the configured hostname). Sign in with the recovery key under **Settings → Security & Secrets** to register a new passkey, or run `uv run chavanni auth create-session`, open the printed one-time sign-in link, and register one there. Restoring at the same address keeps passkeys working.
 
 ### Which statement files can I import? My summary CAS has no dates or prices.
 

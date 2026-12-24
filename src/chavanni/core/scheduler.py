@@ -18,7 +18,8 @@ from chavanni.core import clock
 from chavanni.core.clock import IST
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
-from chavanni.core.jobs import run_job
+from chavanni.core.diagnostics import attach_scheduler_log_file, detach_scheduler_log_file
+from chavanni.core.jobs import JobAlreadyRunningError, run_job
 
 log = logging.getLogger("chavanni.scheduler")
 
@@ -389,14 +390,30 @@ def update_job_schedule(
     raise RuntimeError(f"Schedule missing after update for '{job_name}'.")
 
 
+def _has_console_log_handler(logger: logging.Logger) -> bool:
+    """True when `logger` (or a propagating ancestor) already writes to a console stream."""
+    cur: logging.Logger | None = logger
+    while cur is not None:
+        for handler in cur.handlers:
+            if isinstance(handler, logging.StreamHandler) and not isinstance(
+                handler, logging.FileHandler
+            ):
+                return True
+        if not cur.propagate:
+            break
+        cur = cur.parent
+    return False
+
+
 def _emit(msg: str, *, emit_stdout: bool, is_error: bool = False) -> None:
+    should_print = emit_stdout and not _has_console_log_handler(log)
     if is_error:
         log.warning("%s", msg)
-        if emit_stdout:
+        if should_print:
             print(msg, file=sys.stderr, flush=True)
     else:
         log.info("%s", msg)
-        if emit_stdout:
+        if should_print:
             print(msg, file=sys.stdout, flush=True)
 
 
@@ -411,6 +428,11 @@ def _run_one(
         res = runner(config, job_name)
         status = getattr(res, "status", "?")
         _emit(f"[scheduler] job={job_name} status={status}", emit_stdout=emit_stdout)
+    except JobAlreadyRunningError:
+        _emit(
+            f"[scheduler] job={job_name} status=skipped (already running)",
+            emit_stdout=emit_stdout,
+        )
     except Exception as exc:
         _emit(
             f"[scheduler] job={job_name} error={type(exc).__name__}: {exc}",
@@ -686,6 +708,7 @@ def start_startup_sync(
     *,
     runner: Callable[[Config, str], object] | None = None,
     spawn: Callable[[str, Callable[[], None]], None] | None = None,
+    emit_stdout: bool = False,
 ) -> list[str]:
     """Run one startup catch-up tick for enabled jobs whose run is due.
 
@@ -710,7 +733,7 @@ def start_startup_sync(
             clear_interrupted_job_runs(conn, config)
         finally:
             conn.close()
-        loop = SchedulerLoop(config, runner=runner, spawn=spawn)
+        loop = SchedulerLoop(config, runner=runner, spawn=spawn, emit_stdout=emit_stdout)
         with _startup_sync_lock:
             _startup_sync_loops.add(loop)
         return loop.tick()
@@ -923,27 +946,31 @@ def run_scheduler_loop(
 
     from chavanni.core.jobs import clear_interrupted_job_runs
 
-    cleanup_conn = connect_rw(config.db_path)
+    log_handler = attach_scheduler_log_file(config)
     try:
-        clear_interrupted_job_runs(cleanup_conn, config)
-    finally:
-        cleanup_conn.close()
-    loop = SchedulerLoop(config, stop_event=ev, emit_stdout=emit_stdout)
-    _emit(
-        f"[scheduler] started (poll={poll_seconds:.1f}s, tz=Asia/Kolkata)",
-        emit_stdout=emit_stdout,
-    )
-
-    while not ev.is_set():
+        cleanup_conn = connect_rw(config.db_path)
         try:
-            loop.tick()
-        except Exception as exc:
-            _emit(
-                f"[scheduler] tick error: {type(exc).__name__}: {exc}",
-                emit_stdout=emit_stdout,
-                is_error=True,
-            )
+            clear_interrupted_job_runs(cleanup_conn, config)
+        finally:
+            cleanup_conn.close()
+        loop = SchedulerLoop(config, stop_event=ev, emit_stdout=emit_stdout)
+        _emit(
+            f"[scheduler] started (poll={poll_seconds:.1f}s, tz=Asia/Kolkata)",
+            emit_stdout=emit_stdout,
+        )
 
-        ev.wait(timeout=max(1.0, poll_seconds))
+        while not ev.is_set():
+            try:
+                loop.tick()
+            except Exception as exc:
+                _emit(
+                    f"[scheduler] tick error: {type(exc).__name__}: {exc}",
+                    emit_stdout=emit_stdout,
+                    is_error=True,
+                )
 
-    loop.wait_for_active_jobs(timeout=shutdown_timeout)
+            ev.wait(timeout=max(1.0, poll_seconds))
+
+        loop.wait_for_active_jobs(timeout=shutdown_timeout)
+    finally:
+        detach_scheduler_log_file(log_handler)

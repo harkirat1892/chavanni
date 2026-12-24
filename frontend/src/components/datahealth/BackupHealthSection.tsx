@@ -81,7 +81,9 @@ export const BackupHealthSection: React.FC<BackupHealthSectionProps> = ({
       {second && second.status !== "not_configured" && second.configured_path && (
         <div
           className={`rounded-[2px] border p-3.5 space-y-1 ${
-            second.status === "failed" || second.status === "unavailable"
+            second.status === "failed" ||
+            second.status === "unavailable" ||
+            second.in_container_fs
               ? "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60"
               : "border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)]"
           }`}
@@ -104,7 +106,13 @@ export const BackupHealthSection: React.FC<BackupHealthSectionProps> = ({
               No good copy in the second folder yet.
             </div>
           )}
-          {second.same_device && (
+          {second.in_container_fs && (
+            <div className="text-[11.5px] text-[var(--cv-warning)] leading-relaxed">
+              Folder exists only inside the container filesystem. Mount the backup drive into both
+              web and scheduler in docker-compose.yml.
+            </div>
+          )}
+          {!second.in_container_fs && second.same_device && (
             <div className="text-[11.5px] text-[var(--cv-warning)] leading-relaxed">
               Same disk as the data folder. One disk failure loses both copies.
             </div>
