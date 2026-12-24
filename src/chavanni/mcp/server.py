@@ -2861,7 +2861,7 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         """Propose bulk transaction edits or deletions for owner review in Inbox (max 200 rows per batch).
 
-        Never mutates the ledger directly; every change waits in Inbox -> Review with a full
+        Never mutates the ledger directly; every change waits in Inbox -> To review with a full
         before -> after preview (holdings, cash/FD/EPF/PPF balances, custom valuations, realized
         gains and estimated tax).
 
