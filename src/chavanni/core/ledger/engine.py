@@ -3372,9 +3372,12 @@ def _lots_checkpoint(lots: deque[OpenLot], pending_units: Decimal = ZERO) -> Che
     cost = ZERO
     known_cost = ZERO
     for lot in lots:
-        if lot.remaining_units > ZERO:
-            units += lot.remaining_units
-            paid_cost = lot.paid_cost_with_fees
+        u = lot.remaining_units
+        if u > ZERO:
+            units += u
+            paid_cost = (
+                lot.remaining_cost - lot.bonus_stripping_adjustment + lot.remaining_fees
+            )
             cost += paid_cost
             if lot.cost_known:
                 known_cost += paid_cost
@@ -9099,24 +9102,22 @@ def _per_unit_on(ledger: Ledger, pt: PricePoint, target: date) -> PricePoint:
     )
 
 
-def _statement_price_points(ledger: Ledger, instrument_id: int) -> list[PricePoint]:
-    """Prices of a bond in a statement when the app keeps the bond as a share (issue #174).
-
-    Only the statement's bond section stores them. SGBs, ETFs and funds have their own prices.
-    """
-    key = ("statement_price_points", instrument_id)
+def _statement_price_index(
+    ledger: Ledger,
+) -> dict[int, tuple[list[PricePoint], list[date]]]:
+    """Single-pass index of statement bond prices and their sorted dates per instrument."""
+    key = "statement_price_index"
     cached = ledger.memo.get(key)
     if cached is not None:
         return cached
-    inst = ledger.instruments.get(instrument_id)
-    if inst is None or inst.kind != "equity":
-        ledger.memo[key] = []
-        return []
-    by_day: dict[date, PricePoint] = {}
+    by_inst_day: dict[int, dict[date, PricePoint]] = {}
+    instruments = ledger.instruments
+    accounts = ledger.accounts
     for ev in ledger.events:
-        if ev.instrument_id != instrument_id:
+        inst = instruments.get(ev.instrument_id)
+        if inst is None or inst.kind != "equity":
             continue
-        acc = ledger.accounts.get(ev.account_id)
+        acc = accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
             continue
         detail = ev.detail if isinstance(ev.detail, dict) else {}
@@ -9141,67 +9142,93 @@ def _statement_price_points(ledger: Ledger, instrument_id: int) -> list[PricePoi
             if stated is not None:
                 price = stated
         if price is not None and price >= ZERO:
-            by_day[ev.trade_date] = PricePoint(
-                instrument_id=instrument_id,
+            by_inst_day.setdefault(ev.instrument_id, {})[ev.trade_date] = PricePoint(
+                instrument_id=ev.instrument_id,
                 as_of=ev.trade_date,
                 source="statement",
                 price=price,
                 prev_close=None,
                 currency="INR",
             )
-    points = [by_day[d] for d in sorted(by_day)]
-    ledger.memo[key] = points
-    return points
+    index: dict[int, tuple[list[PricePoint], list[date]]] = {}
+    for inst_id, by_day in by_inst_day.items():
+        sorted_days = sorted(by_day)
+        index[inst_id] = ([by_day[d] for d in sorted_days], sorted_days)
+    ledger.memo[key] = index
+    return index
+
+
+def _statement_price_points(ledger: Ledger, instrument_id: int) -> list[PricePoint]:
+    """Prices of a bond in a statement when the app keeps the bond as a share (issue #174).
+
+    Only the statement's bond section stores them. SGBs, ETFs and funds have their own prices.
+    """
+    entry = _statement_price_index(ledger).get(instrument_id)
+    return entry[0] if entry is not None else []
 
 
 def _statement_price_on(ledger: Ledger, instrument_id: int, target: date) -> PricePoint | None:
-    points = _statement_price_points(ledger, instrument_id)
-    dates = [p.as_of for p in points]
+    entry = _statement_price_index(ledger).get(instrument_id)
+    if entry is None:
+        return None
+    points, dates = entry
     idx = bisect_right(dates, target) - 1
     return points[idx] if idx >= 0 else None
 
 
 def _statement_price_after(ledger: Ledger, instrument_id: int, target: date) -> PricePoint | None:
-    points = _statement_price_points(ledger, instrument_id)
-    dates = [p.as_of for p in points]
+    entry = _statement_price_index(ledger).get(instrument_id)
+    if entry is None:
+        return None
+    points, dates = entry
     idx = bisect_right(dates, target)
     return points[idx] if idx < len(points) else None
+
+
+def _trade_price_index(
+    ledger: Ledger, pan: str | None
+) -> dict[int, tuple[list[tuple[date, Decimal]], list[date]]]:
+    """Single-pass index of weighted-average trade prices and their sorted dates per instrument."""
+    key = ("trade_price_index", pan)
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
+    totals_by_inst: dict[int, dict[date, tuple[Decimal, Decimal]]] = {}
+    accounts = ledger.accounts
+    for ev in ledger.events:
+        if ev.event_type not in MARKET_PRICE_EVENTS or ev.price <= ZERO:
+            continue
+        acc = accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded":
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        weight = abs(ev.quantity)
+        if weight <= ZERO:
+            continue
+        totals = totals_by_inst.setdefault(ev.instrument_id, {})
+        prev = totals.get(ev.trade_date)
+        if prev is None:
+            totals[ev.trade_date] = (ev.price * weight, weight)
+        else:
+            totals[ev.trade_date] = (
+                prev[0] + ev.price * weight,
+                prev[1] + weight,
+            )
+    index: dict[int, tuple[list[tuple[date, Decimal]], list[date]]] = {}
+    for inst_id, totals in totals_by_inst.items():
+        sorted_days = sorted(totals)
+        pairs = [(d, totals[d][0] / totals[d][1]) for d in sorted_days]
+        index[inst_id] = (pairs, sorted_days)
+    ledger.memo[key] = index
+    return index
 
 
 def _trade_price_pairs(
     ledger: Ledger, instrument_id: int, pan: str | None
 ) -> list[tuple[date, Decimal]]:
-    key = ("trade_price_series", instrument_id, pan)
-    pairs = ledger.memo.get(key)
-    if pairs is None:
-        totals: dict[date, tuple[Decimal, Decimal]] = {}
-        for ev in ledger.events:
-            if (
-                ev.instrument_id != instrument_id
-                or ev.event_type not in MARKET_PRICE_EVENTS
-                or ev.price <= ZERO
-            ):
-                continue
-            acc = ledger.accounts.get(ev.account_id)
-            if acc is None or acc.status == "superseded":
-                continue
-            if pan and acc.owner_pan != pan:
-                continue
-            weight = abs(ev.quantity)
-            if weight <= ZERO:
-                continue
-            prev = totals.get(ev.trade_date)
-            if prev is None:
-                totals[ev.trade_date] = (ev.price * weight, weight)
-            else:
-                totals[ev.trade_date] = (
-                    prev[0] + ev.price * weight,
-                    prev[1] + weight,
-                )
-        by_day = {d: amount / weight for d, (amount, weight) in totals.items()}
-        pairs = sorted(by_day.items())
-        ledger.memo[key] = pairs
-    return pairs
+    entry = _trade_price_index(ledger, pan).get(instrument_id)
+    return entry[0] if entry is not None else []
 
 
 def _trade_price_on(
@@ -9212,8 +9239,10 @@ def _trade_price_on(
     Several trade prices on one date are averaged weighted by units, so the chosen price comes
     from the trades themselves and not from import or event-id order (issue #79, from #110).
     """
-    pairs = _trade_price_pairs(ledger, instrument_id, pan)
-    days = [p[0] for p in pairs]
+    entry = _trade_price_index(ledger, pan).get(instrument_id)
+    if entry is None:
+        return None
+    pairs, days = entry
     idx = bisect_right(days, target) - 1
     return pairs[idx] if idx >= 0 else None
 
@@ -9222,8 +9251,10 @@ def _trade_price_after(
     ledger: Ledger, instrument_id: int, target: date, pan: str | None
 ) -> tuple[date, Decimal] | None:
     """Earliest trade price strictly after target, from live accounts in scope."""
-    pairs = _trade_price_pairs(ledger, instrument_id, pan)
-    days = [p[0] for p in pairs]
+    entry = _trade_price_index(ledger, pan).get(instrument_id)
+    if entry is None:
+        return None
+    pairs, days = entry
     idx = bisect_right(days, target)
     return pairs[idx] if idx < len(pairs) else None
 
@@ -9248,42 +9279,41 @@ def price_on(
     inst = ledger.instruments.get(instrument_id)
     if inst is not None and inst.kind == "custom":
         return _custom_price_on(ledger, instrument_id, target, account_id, pan=pan)
-    series = ledger.prices_by_inst.get(instrument_id) or []
+    series = ledger.prices_by_inst.get(instrument_id)
     stored: PricePoint | None = None
     if series:
         dates = _price_dates(ledger, instrument_id, series)
         idx = bisect_right(dates, target) - 1
         if idx >= 0:
             stored = series[idx]
-    trade = _trade_price_on(ledger, instrument_id, target, pan)
     statement = _statement_price_on(ledger, instrument_id, target)
-    candidates: list[tuple[date, int, PricePoint, bool]] = []
-    if stored is not None:
-        candidates.append((stored.as_of, 3, stored, False))
-    if statement is not None:
-        candidates.append((statement.as_of, 2, statement, False))
-    if trade is not None:
-        candidates.append(
-            (
-                trade[0],
-                1,
-                PricePoint(
-                    instrument_id=instrument_id,
-                    as_of=trade[0],
-                    source="trade",
-                    price=trade[1],
-                    prev_close=None,
-                    currency="INR",
-                ),
-                True,
-            )
+    trade = _trade_price_on(ledger, instrument_id, target, pan)
+
+    # Same-date tie-break: stored (3) > statement (2) > trade (1).
+    chosen: PricePoint | None = stored
+    chosen_day: date | None = stored.as_of if stored is not None else None
+    is_trade = False
+    if statement is not None and (chosen_day is None or statement.as_of > chosen_day):
+        chosen = statement
+        chosen_day = statement.as_of
+    if trade is not None and (chosen_day is None or trade[0] > chosen_day):
+        chosen = PricePoint(
+            instrument_id=instrument_id,
+            as_of=trade[0],
+            source="trade",
+            price=trade[1],
+            prev_close=None,
+            currency="INR",
         )
-    if not candidates:
+        is_trade = True
+    if chosen is None:
         return None
-    _day, _rank, chosen, is_trade = max(candidates, key=lambda item: (item[0], item[1]))
+    cas = ledger.corporate_actions.get(instrument_id)
+    if not cas:
+        return chosen
     if is_trade and any(
         ca.action_kind == "DEMERGER" and chosen.as_of < ca.ex_date <= target
-        for ca in ledger.corporate_actions.get(instrument_id, [])
+        for ca in cas
     ):
         return None
     return _per_unit_on(ledger, chosen, target)
@@ -9303,38 +9333,31 @@ def price_after(
         return _custom_price_on(
             ledger, instrument_id, on_date, account_id, pan=pan, after=True
         )
-    series = ledger.prices_by_inst.get(instrument_id) or []
+    series = ledger.prices_by_inst.get(instrument_id)
     stored: PricePoint | None = None
     if series:
         dates = _price_dates(ledger, instrument_id, series)
         idx = bisect_right(dates, on_date)
         if idx < len(dates):
             stored = series[idx]
-    trade = _trade_price_after(ledger, instrument_id, on_date, pan)
     statement = _statement_price_after(ledger, instrument_id, on_date)
-    candidates: list[tuple[date, int, PricePoint]] = []
-    if stored is not None:
-        candidates.append((stored.as_of, 3, stored))
-    if statement is not None:
-        candidates.append((statement.as_of, 2, statement))
-    if trade is not None:
-        candidates.append(
-            (
-                trade[0],
-                1,
-                PricePoint(
-                    instrument_id=instrument_id,
-                    as_of=trade[0],
-                    source="trade",
-                    price=trade[1],
-                    prev_close=None,
-                    currency="INR",
-                ),
-            )
+    trade = _trade_price_after(ledger, instrument_id, on_date, pan)
+
+    # Same-date tie-break: stored (3) > statement (2) > trade (1).
+    chosen: PricePoint | None = stored
+    chosen_day: date | None = stored.as_of if stored is not None else None
+    if statement is not None and (chosen_day is None or statement.as_of < chosen_day):
+        chosen = statement
+        chosen_day = statement.as_of
+    if trade is not None and (chosen_day is None or trade[0] < chosen_day):
+        chosen = PricePoint(
+            instrument_id=instrument_id,
+            as_of=trade[0],
+            source="trade",
+            price=trade[1],
+            prev_close=None,
+            currency="INR",
         )
-    if not candidates:
-        return None
-    _day, _rank, chosen = min(candidates, key=lambda item: (item[0], -item[1]))
     return chosen
 
 

@@ -278,3 +278,36 @@ def test_portfolio_values_and_chain_matches_separate_passes(tmp_path: Path, monk
     ]
     assert values == expected_values
     assert chain_values == expected_chain
+
+
+def test_price_on_and_after_use_single_pass_trade_and_statement_indices(
+    tmp_path: Path,
+) -> None:
+    from chavanni.core.ledger.engine import (
+        _statement_price_index,
+        _trade_price_index,
+        price_after,
+    )
+
+    _, ledger = _seeded(tmp_path)
+    first = min(ev.trade_date for ev in ledger.events)
+    mid = first + (ledger.as_of - first) // 2
+
+    # Populate single-pass indices once via price_on / price_after across all instruments.
+    for inst_id in sorted(ledger.instruments.keys()):
+        p_on = price_on(ledger, inst_id, mid)
+        p_after = price_after(ledger, inst_id, first - timedelta(days=1))
+        if p_on is not None:
+            assert p_on.as_of <= mid
+        if p_after is not None:
+            assert p_after.as_of > first - timedelta(days=1)
+
+    trade_idx = _trade_price_index(ledger, None)
+    stmt_idx = _statement_price_index(ledger)
+    # Cached index objects are reused across calls rather than rescanning ledger.events.
+    assert _trade_price_index(ledger, None) is trade_idx
+    assert _statement_price_index(ledger) is stmt_idx
+    for pairs, days in trade_idx.values():
+        assert [p[0] for p in pairs] == days
+        assert days == sorted(days)
+

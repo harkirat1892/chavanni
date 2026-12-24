@@ -22,6 +22,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
 from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND
@@ -170,13 +171,9 @@ def normalize_folio_key(folio: str) -> str:
     return _FOLIO_SEPARATOR_RE.sub("", normalize_dashes(folio)).upper()
 
 
-def folio_parts(folio: str) -> tuple[str, str] | None:
-    """(base, suffix) of a folio number; None when it has no number (SOA-MF/blank/unknown).
-
-    Spaces and dashes are ignored, letters are upper-cased and leading zeros in both parts are
-    dropped. Suffix ``0`` is treated like no suffix, so ``12345678/0`` is base 12345678 only.
-    """
-    raw = normalize_dashes(str(folio or ""))
+@lru_cache(maxsize=4096)
+def _folio_parts_cached(raw_input: str) -> tuple[str, str] | None:
+    raw = normalize_dashes(raw_input)
     key = normalize_folio_key(raw)
     if key in _UNNUMBERED_FOLIO_KEYS or key.startswith("SOAMF"):
         return None
@@ -190,6 +187,15 @@ def folio_parts(folio: str) -> tuple[str, str] | None:
     if not base:
         base = base_raw.strip() or "0"
     return base, suffix
+
+
+def folio_parts(folio: str) -> tuple[str, str] | None:
+    """(base, suffix) of a folio number; None when it has no number (SOA-MF/blank/unknown).
+
+    Spaces and dashes are ignored, letters are upper-cased and leading zeros in both parts are
+    dropped. Suffix ``0`` is treated like no suffix, so ``12345678/0`` is base 12345678 only.
+    """
+    return _folio_parts_cached(str(folio or ""))
 
 
 def is_unnumbered_folio(folio: str) -> bool:
