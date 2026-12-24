@@ -60,7 +60,12 @@ from chavanni.core.db.backup import (
     run_backup,
     write_checked_backup,
 )
-from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw
+from chavanni.core.db.connect import (
+    LEGACY_PRESQUASH_SCHEMA_VERSION,
+    SCHEMA_VERSION,
+    connect_rw,
+    is_legacy_presquash_tables,
+)
 from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
 
@@ -272,7 +277,8 @@ def _inspect(staged: Path, source: Path) -> int:
             f"{source} failed the SQLite integrity check: {'; '.join(problems)}. The file is damaged; "
             f"choose another backup. {_NOTHING_CHANGED}"
         )
-    if version > SCHEMA_VERSION:
+    legacy_v11 = version == LEGACY_PRESQUASH_SCHEMA_VERSION and is_legacy_presquash_tables(tables)
+    if not legacy_v11 and version > SCHEMA_VERSION:
         raise RestoreError(
             f"{source} has schema version {version}, which was written by a newer version of Chavanni "
             f"than this one (schema version {SCHEMA_VERSION}). Upgrade Chavanni first, then restore. "
@@ -283,7 +289,7 @@ def _inspect(staged: Path, source: Path) -> int:
             f"{source} is not a Chavanni database (schema version {version}, missing tables: "
             f"{', '.join(sorted(REQUIRED_TABLES - tables)) or 'none'}). {_NOTHING_CHANGED}"
         )
-    return version
+    return 1 if legacy_v11 else version
 
 
 def _finish_running_jobs(staged: Path) -> None:

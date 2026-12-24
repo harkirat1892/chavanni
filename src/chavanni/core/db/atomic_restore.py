@@ -31,7 +31,11 @@ from typing import Any
 from chavanni.core.clock import now_ist
 from chavanni.core.config import Config, ConfigError, validate_config_toml_bytes
 from chavanni.core.db.backup import BackupError, fsync_dir, integrity_problems, write_checked_backup
-from chavanni.core.db.connect import SCHEMA_VERSION
+from chavanni.core.db.connect import (
+    LEGACY_PRESQUASH_SCHEMA_VERSION,
+    SCHEMA_VERSION,
+    is_legacy_presquash_tables,
+)
 from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.db.restore import (
     LOCK_FILENAME,
@@ -137,7 +141,8 @@ def validate_db_bytes(db_bytes: bytes, label: str) -> tuple[int, int]:
         raise RestoreError(
             f"{label} failed the SQLite integrity check: {'; '.join(problems)}. Nothing was changed."
         )
-    if version > SCHEMA_VERSION:
+    legacy_v11 = version == LEGACY_PRESQUASH_SCHEMA_VERSION and is_legacy_presquash_tables(tables)
+    if not legacy_v11 and version > SCHEMA_VERSION:
         raise RestoreError(
             f"{label} has schema version {version}, which was written by a newer version of "
             f"Chavanni than this one (schema version {SCHEMA_VERSION}). Upgrade Chavanni first. "
@@ -148,7 +153,7 @@ def validate_db_bytes(db_bytes: bytes, label: str) -> tuple[int, int]:
             f"{label} is not a Chavanni database (schema version {version}, missing tables: "
             f"{', '.join(sorted(REQUIRED_TABLES - tables)) or 'none'}). Nothing was changed."
         )
-    return version, secret_count
+    return (1 if legacy_v11 else version), secret_count
 
 
 def _existing_data_present(config: Config) -> bool:

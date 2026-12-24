@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -28,8 +29,18 @@ def _load_json_arg(raw: str) -> dict[str, Any]:
     path = Path(raw)
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8"))
+    elif path.exists():
+        raise ValueError(f"Settings path '{raw}' is not a file.")
     else:
-        data = json.loads(raw)
+        stripped = raw.lstrip()
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            if not stripped.startswith(("{", "[")):
+                raise ValueError(
+                    f"Settings file not found: '{raw}'. Pass an existing JSON file path or a JSON object."
+                ) from exc
+            raise
     if not isinstance(data, dict):
         raise ValueError("JSON override must be an object.")
     return data
@@ -44,6 +55,11 @@ def run_ext_test(
     json_output: bool = False,
 ) -> int:
     """Validate manifest, execute WASM in isolated Pulley64 sandbox, and check output contract."""
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0 or timeout_seconds > 30:
+        return _fail(
+            "--timeout must be a finite number of seconds greater than 0 and at most 30.",
+            json_output=json_output,
+        )
     resolved = plugin_dir.expanduser().resolve()
     manifest_path = resolved / "manifest.toml"
     if not manifest_path.is_file():

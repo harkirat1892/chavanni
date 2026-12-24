@@ -138,7 +138,7 @@ _ARTICLE = {
     "pdf": "a",
     "locked_pdf": "a",
     "damaged_pdf": "a",
-    "other": "an",
+    "other": "a",
 }
 
 # Every word of a cell must be one of these for the cell to be shown as a column heading.

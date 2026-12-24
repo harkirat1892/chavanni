@@ -11,6 +11,32 @@ from pathlib import Path
 from urllib.parse import quote
 
 SCHEMA_VERSION = 8
+# Releases 0.1.0 and 0.2.0 used pre-squash schema version 11, which has the exact same schema as
+# post-squash 001_initial.sql (v1). Recognizing it by table fingerprint lets `chavanni migrate`
+# upgrade those databases cleanly and prevents them from ever passing a future v11 check.
+LEGACY_PRESQUASH_SCHEMA_VERSION = 11
+_LEGACY_PRESQUASH_REQUIRED_TABLES = frozenset(
+    {
+        "pans",
+        "accounts",
+        "instruments",
+        "import_files",
+        "ledger_events",
+        "import_commits",
+        "account_links",
+    }
+)
+_POST_SQUASH_V2_PLUS_TABLES = frozenset(
+    {
+        "start_signin_codes",
+        "broker_recipes",
+        "review_items",
+        "corporate_action_feed",
+        "alerts",
+        "connected_app_runs",
+        "user_plugins",
+    }
+)
 _SIDECARS = ("-wal", "-shm", "-journal")
 # How often, and how far apart, a read is tried again before a `-journal` counts as left over. A
 # writer in rollback-journal mode has one beside the database for a moment during every commit.
@@ -26,6 +52,25 @@ class DatabaseNeedsRecoveryError(RuntimeError):
     """Raised when a rollback journal needs a read-write connection to recover the database."""
 
 
+def is_legacy_presquash_tables(tables: set[str] | frozenset[str]) -> bool:
+    """True when `tables` matches a pre-squash 0.1.0/0.2.0 (v11 == post-squash v1) database."""
+    return _LEGACY_PRESQUASH_REQUIRED_TABLES <= tables and not (
+        _POST_SQUASH_V2_PLUS_TABLES & tables
+    )
+
+
+def is_legacy_presquash_v11(conn: sqlite3.Connection) -> bool:
+    """True when `conn` is a pre-squash 0.1.0/0.2.0 database with user_version 11."""
+    row = conn.execute("PRAGMA user_version").fetchone()
+    version = int(row[0]) if row is not None else 0
+    if version != LEGACY_PRESQUASH_SCHEMA_VERSION:
+        return False
+    tables = {
+        str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    return is_legacy_presquash_tables(tables)
+
+
 def _configure_common(conn: sqlite3.Connection) -> None:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -35,6 +80,11 @@ def _configure_common(conn: sqlite3.Connection) -> None:
 def verify_schema_version(conn: sqlite3.Connection) -> None:
     row = conn.execute("PRAGMA user_version").fetchone()
     version = int(row[0]) if row is not None else 0
+    if version == LEGACY_PRESQUASH_SCHEMA_VERSION and is_legacy_presquash_v11(conn):
+        raise SchemaVersionError(
+            f"Database is from Chavanni 0.1.0/0.2.0 (pre-squash schema version {version}) and "
+            f"must be upgraded to schema version {SCHEMA_VERSION}. Run `chavanni migrate`."
+        )
     if version == SCHEMA_VERSION:
         return
     if version > SCHEMA_VERSION:

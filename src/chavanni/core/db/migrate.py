@@ -55,9 +55,11 @@ from pathlib import Path
 from chavanni.core.clock import now_ist
 from chavanni.core.db.backup import BackupError, integrity_problems, write_checked_backup
 from chavanni.core.db.connect import (
+    LEGACY_PRESQUASH_SCHEMA_VERSION,
     SCHEMA_VERSION,
     DatabaseNeedsRecoveryError,
     has_sidecars,
+    is_legacy_presquash_v11,
     run_read_only,
 )
 from chavanni.core.permissions import ensure_private_dir, private_database_files, private_file
@@ -132,6 +134,8 @@ class DatabaseInspection:
     version: int
     # Missing, or an empty SQLite file with user_version 0 and no tables (as migrate() treats it).
     is_new: bool
+    # True for a pre-squash 0.1.0/0.2.0 database (user_version 11, equivalent to post-squash v1).
+    legacy_presquash: bool = False
 
 
 # (child table, parent table, foreign-key columns, their values) -> how a violation is matched
@@ -268,6 +272,41 @@ def _inspect_header(db_path: Path) -> DatabaseInspection | None:
     ):
         raise _not_a_database(db_path)
     version = _decode_user_version(header)
+    if version == LEGACY_PRESQUASH_SCHEMA_VERSION:
+        # Pre-squash 0.1.0/0.2.0 databases have user_version 11 with the v1 baseline schema.
+        # Check tables read-only with immutable=1 (no sidecars created) and re-verify header.
+        try:
+            is_legacy = run_read_only(
+                db_path,
+                is_legacy_presquash_v11,
+                check_version=False,
+                immutable_if_clean=True,
+            )
+        except DatabaseNeedsRecoveryError as exc:
+            raise MigrationError(str(exc)) from exc
+        except sqlite3.Error as exc:
+            again = _read_stable_header(db_path)
+            if again is None or _stat_key(again[0]) != _stat_key(before) or again[1] != header:
+                return None
+            if not _is_wal_mode(header):
+                return None
+            raise _sqlite_inspection_error(db_path, exc) from exc
+        again = _read_stable_header(db_path)
+        if again is None:
+            return None
+        after, header_again = again
+        if (
+            after.st_size < 512
+            or len(header_again) < _SQLITE_HEADER_BYTES
+            or not header_again.startswith(_SQLITE_MAGIC)
+            or header_again != header
+            or _stat_key(after) != _stat_key(before)
+            or _decode_user_version(header_again) != LEGACY_PRESQUASH_SCHEMA_VERSION
+        ):
+            return None
+        if is_legacy:
+            return DatabaseInspection(exists=True, version=1, is_new=False, legacy_presquash=True)
+        return DatabaseInspection(exists=True, version=version, is_new=False)
     if version != 0:
         return DatabaseInspection(exists=True, version=version, is_new=False)
     # Version 0 can be a brand-new database or one with stray tables; count the schema with a
@@ -318,19 +357,22 @@ def _inspect_header(db_path: Path) -> DatabaseInspection | None:
 def _inspect_with_sqlite(db_path: Path) -> DatabaseInspection:
     """Read version and schema with plain `?mode=ro` (required when sidecars may exist)."""
 
-    def read(conn: sqlite3.Connection) -> tuple[int, int]:
+    def read(conn: sqlite3.Connection) -> tuple[int, int, bool]:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         tables = int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0])
-        return version, tables
+        legacy = version == LEGACY_PRESQUASH_SCHEMA_VERSION and is_legacy_presquash_v11(conn)
+        return version, tables, legacy
 
     try:
-        version, tables = run_read_only(
+        version, tables, legacy = run_read_only(
             db_path, read, check_version=False, allow_immutable=False
         )
     except DatabaseNeedsRecoveryError as exc:
         raise MigrationError(str(exc)) from exc
     except sqlite3.Error as exc:
         raise _sqlite_inspection_error(db_path, exc) from exc
+    if legacy:
+        return DatabaseInspection(exists=True, version=1, is_new=False, legacy_presquash=True)
     return DatabaseInspection(exists=True, version=version, is_new=version == 0 and tables == 0)
 
 
@@ -447,7 +489,9 @@ def _reusable_backup(backups_dir: Path, old: int, new: int, fingerprint: str) ->
     return None
 
 
-def _drop_stale_fingerprints(backups_dir: Path, reached: int) -> None:
+def _drop_stale_fingerprints(
+    backups_dir: Path, reached: int, *, include_legacy_v11: bool = False
+) -> None:
     """Delete fingerprints of `v<old>-to-...` copies for every `old` the database has moved past.
 
     The backup copies themselves are kept; only the markers that would offer them for reuse go.
@@ -458,7 +502,10 @@ def _drop_stale_fingerprints(backups_dir: Path, reached: int) -> None:
             return
         for marker in pre.glob(f"chavanni-v*-to-v*.db{FINGERPRINT_SUFFIX}"):
             m = _BACKUP_NAME.match(marker.name)
-            if m and int(m.group(1)) < reached:
+            if m and (
+                int(m.group(1)) < reached
+                or (include_legacy_v11 and int(m.group(1)) == LEGACY_PRESQUASH_SCHEMA_VERSION)
+            ):
                 marker.unlink(missing_ok=True)
     except OSError:
         pass  # a stale marker can only ever match a byte-identical older database; harmless
@@ -501,7 +548,10 @@ def _pre_migration_backup(
     side: sqlite3.Connection | None = None
     try:
         actual = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        if actual >= new:
+        is_legacy_now = (
+            actual == LEGACY_PRESQUASH_SCHEMA_VERSION and is_legacy_presquash_v11(conn)
+        )
+        if not is_legacy_now and actual >= new:
             return None
         if actual != old:
             # Another process moved the database past the version this run started from. If
@@ -603,6 +653,8 @@ def _apply_one(
     sql_file: Path,
     statements: list[str],
     preexisting: list[str] | None = None,
+    *,
+    legacy_v11: bool = False,
 ) -> bool:
     """Apply one migration atomically. Returns False if another process already applied it.
 
@@ -614,7 +666,13 @@ def _apply_one(
         conn.execute("BEGIN IMMEDIATE")
     try:
         # Re-read under the write lock: a concurrent `chavanni` start may have migrated already.
-        if int(conn.execute("PRAGMA user_version").fetchone()[0]) >= version:
+        actual = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        is_legacy_now = (
+            legacy_v11
+            and actual == LEGACY_PRESQUASH_SCHEMA_VERSION
+            and is_legacy_presquash_v11(conn)
+        )
+        if not is_legacy_now and actual >= version:
             conn.execute("ROLLBACK")
             return False
         before, before_shown = _fk_violations(conn)
@@ -718,10 +776,12 @@ def _migrate(
     conn.execute("PRAGMA synchronous = NORMAL")
     current = int(conn.execute("PRAGMA user_version").fetchone()[0])
     start = current
+    legacy_v11 = current == LEGACY_PRESQUASH_SCHEMA_VERSION and is_legacy_presquash_v11(conn)
+    effective_current = 1 if legacy_v11 else current
 
-    pending = _pending(current, MIGRATIONS_DIR)
+    pending = _pending(effective_current, MIGRATIONS_DIR)
     known = max([SCHEMA_VERSION, *(v for v, _ in pending)])
-    if current > known:
+    if not legacy_v11 and current > known:
         raise MigrationError(
             f"Database schema version {current} is newer than this version of Chavanni supports "
             f"({SCHEMA_VERSION}). Upgrade Chavanni, or restore a backup made by this version."
@@ -743,10 +803,14 @@ def _migrate(
         planned.append((version, sql_file, statements))
 
     backup_path: Path | None = None
-    if backup and not _is_new_database(conn, current):
+    if backup and not _is_new_database(conn, effective_current):
         try:
             backup_path = _pre_migration_backup(
-                conn, db_path, backups_root, current, pending[-1][0]
+                conn,
+                db_path,
+                backups_root,
+                current,
+                pending[-1][0],
             )
             if used_backup is not None and backup_path is not None:
                 used_backup.append(backup_path)
@@ -761,9 +825,16 @@ def _migrate(
     preexisting: list[str] = []
     warned = False
     try:
-        for version, sql_file, statements in planned:
+        for idx, (version, sql_file, statements) in enumerate(planned):
             try:
-                _apply_one(conn, version, sql_file, statements, None if warned else preexisting)
+                _apply_one(
+                    conn,
+                    version,
+                    sql_file,
+                    statements,
+                    None if warned else preexisting,
+                    legacy_v11=(legacy_v11 and idx == 0),
+                )
             except (sqlite3.Error, ForeignKeyCheckError) as exc:
                 at = int(conn.execute("PRAGMA user_version").fetchone()[0])
                 where = f" A backup taken before migrating is at {backup_path}." if backup_path else ""
@@ -788,7 +859,9 @@ def _migrate(
             # when a later migration in this run failed (the database is then part-way up).
             try:
                 reached = int(conn.execute("PRAGMA user_version").fetchone()[0])
-                if reached > start:
+                if legacy_v11 and reached != LEGACY_PRESQUASH_SCHEMA_VERSION:
+                    _drop_stale_fingerprints(backups_root, reached, include_legacy_v11=True)
+                elif reached > start:
                     _drop_stale_fingerprints(backups_root, reached)
             except (OSError, sqlite3.Error):
                 pass  # cleanup only; never hide the migration's own outcome

@@ -111,6 +111,35 @@ def _poll_seconds(value: str) -> float:
     return seconds
 
 
+def _ext_timeout(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "--timeout must be a finite number of seconds between 0 and 30 (greater than 0)"
+        ) from exc
+    if not math.isfinite(seconds) or seconds <= 0 or seconds > 30:
+        raise argparse.ArgumentTypeError(
+            "--timeout must be a finite number of seconds greater than 0 and at most 30"
+        )
+    return seconds
+
+
+def _is_sqlite_busy(exc: sqlite3.Error) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    primary = int(code) & 0xFF if code is not None else 0
+    if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return True
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def _format_cli_system_error(exc: sqlite3.Error | OSError) -> str:
+    if isinstance(exc, sqlite3.Error) and _is_sqlite_busy(exc):
+        return "The database is busy (another process is writing to it). Try again."
+    return str(exc)
+
+
 def _positive_fd(value: str) -> int:
     try:
         fd = int(value)
@@ -130,11 +159,17 @@ def main(argv: list[str] | None = None) -> None:
     clean_argv = [arg for arg in raw_argv if arg != "--sample"]
     parser = argparse.ArgumentParser(prog="chavanni", description="Chavanni portfolio & tax workbench")
     parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    parser.add_argument(
         "--sample",
         action="store_true",
         help="Use the sample data set instead of the real installation (where supported)",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     p_migrate = sub.add_parser("migrate", help="Apply SQLite schema migrations and enable WAL mode")
     p_migrate.add_argument(
@@ -180,11 +215,13 @@ def main(argv: list[str] | None = None) -> None:
         help=argparse.SUPPRESS,
     )
 
-    p_dh = sub.add_parser("desktop-helper", help=argparse.SUPPRESS)
+    # Omit `help=` so argparse leaves this internal subcommand out of `chavanni --help`
+    # (passing `help=argparse.SUPPRESS` prints a literal `==SUPPRESS==` row).
+    p_dh = sub.add_parser("desktop-helper")
     dh_sub = p_dh.add_subparsers(dest="helper_cmd", required=True)
-    dh_sub.add_parser("paths", help=argparse.SUPPRESS)
-    dh_sub.add_parser("backup", help=argparse.SUPPRESS)
-    p_dh_upd = dh_sub.add_parser("check-update", help=argparse.SUPPRESS)
+    dh_sub.add_parser("paths")
+    dh_sub.add_parser("backup")
+    p_dh_upd = dh_sub.add_parser("check-update")
     p_dh_upd.add_argument("--force", action="store_true", default=False, help=argparse.SUPPRESS)
 
     p_mcp = sub.add_parser("mcp", help="Run MCP server (stdio by default, or --http)")
@@ -266,9 +303,18 @@ def main(argv: list[str] | None = None) -> None:
     p_sched = sub.add_parser("scheduler", help="Run DB-backed IST cron scheduler loop for sync & backup jobs")
     p_sched.add_argument("--poll-seconds", type=_poll_seconds, default=20.0)
 
+    from chavanni.core.ingest.parsers.interface import SUPPORTED_SOURCE_KINDS
+
     p_imp = sub.add_parser("import", help="Preview or commit a statement file")
     p_imp.add_argument("file", type=Path)
-    p_imp.add_argument("--source", default=None)
+    p_imp.add_argument(
+        "--source",
+        default=None,
+        help=(
+            "Override auto-detection with an explicit source kind. "
+            f"Valid values: {', '.join(SUPPORTED_SOURCE_KINDS)}"
+        ),
+    )
     p_imp.add_argument("--password", default=None)
     p_imp.add_argument("--pan", default=None, help="PAN confirmation for unconfirmed accounts")
     p_imp.add_argument("--include-conflicts", action="store_true")
@@ -351,7 +397,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     p_ext_test.add_argument(
         "--timeout",
-        type=float,
+        type=_ext_timeout,
         default=15.0,
         help="Wall-clock timeout in seconds (default 15, max 30)",
     )
@@ -397,9 +443,10 @@ def main(argv: list[str] | None = None) -> None:
             cfg = Config.load_paths()
             recover_restore_journal(cfg)
             cfg = Config.load()  # the recovery may have put another config.toml in place
-    except (RestoreError, ConfigError) as exc:
-        _emit_start_error_if_needed(str(exc))
-        print(f"Error: {exc}", file=sys.stderr)
+    except (RestoreError, ConfigError, sqlite3.Error, OSError) as exc:
+        msg = _format_cli_system_error(exc) if isinstance(exc, (sqlite3.Error, OSError)) else str(exc)
+        _emit_start_error_if_needed(msg)
+        print(f"Error: {msg}", file=sys.stderr)
         raise SystemExit(1) from exc
 
     if args.sample:
@@ -453,17 +500,28 @@ def main(argv: list[str] | None = None) -> None:
             except DataModeError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 raise SystemExit(1) from exc
+            except (sqlite3.Error, OSError) as exc:
+                print(f"Error: {_format_cli_system_error(exc)}", file=sys.stderr)
+                raise SystemExit(1) from exc
         cfg = scfg
 
     if args.command == "restore":
         _print_data_source(cfg)
-        if is_encrypted_full_backup_file(args.file):
-            _restore_full(cfg, args.file, allow_overwrite=args.yes)
-        else:
-            _restore(cfg, args.file)
+        try:
+            if is_encrypted_full_backup_file(args.file):
+                _restore_full(cfg, args.file, allow_overwrite=args.yes)
+            else:
+                _restore(cfg, args.file)
+        except (sqlite3.Error, OSError) as exc:
+            print(f"Error: {_format_cli_system_error(exc)}", file=sys.stderr)
+            raise SystemExit(1) from exc
         return
     if args.command == "export-openapi":
-        _run_command(args, cfg)
+        try:
+            _run_command(args, cfg)
+        except OSError as exc:
+            print(f"Error: {_format_cli_system_error(exc)}", file=sys.stderr)
+            raise SystemExit(1) from exc
         return
     if args.command == "desktop-helper":
         if args.helper_cmd in ("paths", "check-update"):
@@ -499,6 +557,9 @@ def main(argv: list[str] | None = None) -> None:
         ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
+        except (sqlite3.Error, OSError) as exc:
+            print(f"Error: {_format_cli_system_error(exc)}", file=sys.stderr)
+            raise SystemExit(1) from exc
         return
     if args.command == "pans" or _is_readonly_listing(args):
         # Read-only listings must not create lock folders or files, even when the data folder is
@@ -510,9 +571,11 @@ def main(argv: list[str] | None = None) -> None:
             MigrationError,
             SchemaVersionError,
             DatabaseNeedsRecoveryError,
-            sqlite3.Error,
         ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        except (sqlite3.Error, OSError) as exc:
+            print(f"Error: {_format_cli_system_error(exc)}", file=sys.stderr)
             raise SystemExit(1) from exc
         return
 
@@ -560,15 +623,19 @@ def main(argv: list[str] | None = None) -> None:
         except (MigrationError, SchemaVersionError, DatabaseNeedsRecoveryError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
+        except (sqlite3.Error, OSError) as exc:
+            print(f"Error: {_format_cli_system_error(exc)}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
     # Every other command may open the database: hold the shared lock so `restore` cannot swap the
     # file underneath it, and so this command does not start while a restore is running.
     with ExitStack() as stack:
         try:
             db_lock = stack.enter_context(database_access_lock(cfg))
-        except DatabaseInUseError as exc:
-            _emit_start_error_if_needed(str(exc))
-            print(f"Error: {exc}", file=sys.stderr)
+        except (DatabaseInUseError, OSError) as exc:
+            msg = _format_cli_system_error(exc) if isinstance(exc, OSError) else str(exc)
+            _emit_start_error_if_needed(msg)
+            print(f"Error: {msg}", file=sys.stderr)
             raise SystemExit(1) from exc
         try:
             _run_command(args, cfg, initial_state, db_lock=db_lock)
@@ -578,7 +645,13 @@ def main(argv: list[str] | None = None) -> None:
             DatabaseNeedsRecoveryError,
             RuntimeError,
         ) as exc:
+            _emit_start_error_if_needed(str(exc))
             print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        except (sqlite3.Error, OSError) as exc:
+            msg = _format_cli_system_error(exc)
+            _emit_start_error_if_needed(msg)
+            print(f"Error: {msg}", file=sys.stderr)
             raise SystemExit(1) from exc
 
 
@@ -1224,8 +1297,20 @@ def _run_command(
             elif args.tok_cmd == "pause":
                 try:
                     ok = pause_mcp_token(conn, args.token_id)
-                except (OverflowError, sqlite3.Error):
+                except OverflowError:
                     ok = False
+                except sqlite3.Error as exc:
+                    if _is_sqlite_busy(exc):
+                        print(
+                            "Error: The database is busy; the token was NOT paused. Try again.",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(
+                            f"Error: Could not pause the token ({exc}). The token was NOT paused.",
+                            file=sys.stderr,
+                        )
+                    raise SystemExit(1) from exc
                 if ok:
                     print("Paused.")
                 else:
@@ -1234,8 +1319,20 @@ def _run_command(
             elif args.tok_cmd == "resume":
                 try:
                     ok = resume_mcp_token(conn, args.token_id)
-                except (OverflowError, sqlite3.Error):
+                except OverflowError:
                     ok = False
+                except sqlite3.Error as exc:
+                    if _is_sqlite_busy(exc):
+                        print(
+                            "Error: The database is busy; the token was NOT resumed. Try again.",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(
+                            f"Error: Could not resume the token ({exc}). The token was NOT resumed.",
+                            file=sys.stderr,
+                        )
+                    raise SystemExit(1) from exc
                 if ok:
                     print("Resumed.")
                 else:
@@ -1244,8 +1341,20 @@ def _run_command(
             elif args.tok_cmd == "revoke":
                 try:
                     ok = revoke_mcp_token(conn, args.token_id)
-                except (OverflowError, sqlite3.Error):
+                except OverflowError:
                     ok = False
+                except sqlite3.Error as exc:
+                    if _is_sqlite_busy(exc):
+                        print(
+                            "Error: The database is busy; the token was NOT revoked. Try again.",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(
+                            f"Error: Could not revoke the token ({exc}). The token was NOT revoked.",
+                            file=sys.stderr,
+                        )
+                    raise SystemExit(1) from exc
                 if ok:
                     print("Revoked.")
                 else:
@@ -1502,6 +1611,9 @@ def _run_command(
                 print("", file=sys.stderr)
             print("Error: No secret value was provided. Nothing was changed.", file=sys.stderr)
             raise SystemExit(1) from exc
+        if not val or not val.strip():
+            print("Error: The secret value can't be empty. Nothing was changed.", file=sys.stderr)
+            raise SystemExit(1)
         conn = connect_rw(cfg.db_path)
         try:
             try:

@@ -34,6 +34,22 @@ class Parser:
 
 PARSERS: list[Parser] = []
 
+SUPPORTED_SOURCE_KINDS: tuple[str, ...] = (
+    "cas",
+    "cas_cams",
+    "cas_kfintech",
+    "cas_mfcentral",
+    "cas_nsdl",
+    "cas_cdsl",
+    "zerodha_tradebook",
+    "zerodha_xlsx",
+    "cdsl_dpc9",
+    "cdsl_csv",
+    "statement_v1",
+    "chavanni_csv",
+    "column_mapping",
+)
+
 
 def detect(raw_bytes: bytes, filename: str, source_kind: str | None = None) -> Detection:
     """Detect the parser for a file; keep the error messages of the old detect step."""
@@ -47,7 +63,10 @@ def detect(raw_bytes: bytes, filename: str, source_kind: str | None = None) -> D
             best = detection
     if best is None:
         if kind is not None:
-            raise IngestionError(f"Unsupported source_kind '{source_kind}'.")
+            raise IngestionError(
+                f"Unsupported source_kind '{source_kind}'. "
+                f"Valid values: {', '.join(SUPPORTED_SOURCE_KINDS)}."
+            )
         raise IngestionError(
             f"Unrecognized file format for '{filename}'. Supported: CAS PDF, Zerodha CSV/XLSX, "
             "CDSL DPC9/CSV, Chavanni CSV."

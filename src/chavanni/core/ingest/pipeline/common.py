@@ -141,7 +141,10 @@ def commit_blockers(
     """Everything still missing before a preview can be committed, in one list.
 
     Conflicts are settled by their preselected skip, so they never block a commit.
+    An already-imported file is a no-op on commit, so it has no blockers either.
     """
+    if getattr(preview, "already_imported", False):
+        return []
     missing: list[str] = []
     overrides = account_overrides or {}
     confirmations = {
