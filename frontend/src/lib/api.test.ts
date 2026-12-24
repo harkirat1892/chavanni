@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiJson } from "./api";
+import { ApiError, apiJson, onUnauthorized } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -86,5 +86,33 @@ describe("apiJson HTTP errors", () => {
       status: 500,
       message: "Request failed (500)",
     });
+  });
+
+  it("notifies unauthorized listeners on 401 for protected endpoints but not /api/auth/*", async () => {
+    const spy = vi.fn();
+    const unsub = onUnauthorized(spy);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ detail: "Authentication required." }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+      )
+    );
+    try {
+      await expect(apiJson("/api/auth/login", { method: "POST" })).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(spy).not.toHaveBeenCalled();
+
+      await expect(apiJson("/api/manual-events", { method: "POST" })).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+    }
   });
 });

@@ -64,6 +64,12 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
     [accounts]
   );
+  const hasNps = useMemo(
+    () => holdings.some((h) => h.kind === "nps") || accounts.some((a) => a.kind === "nps"),
+    [holdings, accounts]
+  );
+  const showNpsPanel = bucket === "all" || bucket === "nps";
+  const npsPanelFirst = bucket === "nps" || hasNps;
   const [subTab, setSubTab] = useState<"positions" | "lots" | "events">("positions");
   // Kept here so the chosen filter is still set after a visit to another tab.
   const [posFilter, setPosFilter] = useState<PosFilter>("all");
@@ -163,7 +169,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           {notice}
         </div>
       )}
-      {(bucket === "all" || bucket === "nps") && (
+      {showNpsPanel && npsPanelFirst && (
         <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
       )}
 
@@ -246,6 +252,10 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           onSelectInstrument={onSelectInstrument}
           onBulkDeleteEvents={onBulkDeleteEvents}
         />
+      )}
+
+      {showNpsPanel && !npsPanelFirst && (
+        <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
       )}
     </div>
   );

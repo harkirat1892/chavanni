@@ -17,43 +17,45 @@ import { bucketLabel } from "./lib/buckets";
 import { panById, panOptionLabel, setKnownPans, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
 import { buildSameOriginUrl } from "./lib/url";
 import { currentFyIst } from "./lib/istDate";
-import { apiJson, setApiDataMode } from "./lib/api";
+import { apiJson, onUnauthorized, setApiDataMode } from "./lib/api";
+import { lazyWithRetry } from "./lib/lazyRetry";
+import { clearManualEventDraft, hasManualEventDraft } from "./lib/manualDraft";
 
 // Each page and the holding panels load only when they are first needed. ECharts loads separately
 // when a chart actually renders (see charts/echartsLoader.ts).
-const AuthScreen = React.lazy(() =>
+const AuthScreen = lazyWithRetry(() =>
   import("./pages/AuthScreen").then((m) => ({ default: m.AuthScreen }))
 );
-const DataHealthPage = React.lazy(() =>
+const DataHealthPage = lazyWithRetry(() =>
   import("./pages/DataHealthPage").then((m) => ({ default: m.DataHealthPage }))
 );
-const HoldingsPage = React.lazy(() =>
+const HoldingsPage = lazyWithRetry(() =>
   import("./pages/HoldingsPage").then((m) => ({ default: m.HoldingsPage }))
 );
-const InboxPage = React.lazy(() =>
+const InboxPage = lazyWithRetry(() =>
   import("./pages/InboxPage").then((m) => ({ default: m.InboxPage }))
 );
-const OverlapRiskPage = React.lazy(() =>
+const OverlapRiskPage = lazyWithRetry(() =>
   import("./pages/OverlapRiskPage").then((m) => ({ default: m.OverlapRiskPage }))
 );
-const OverviewPage = React.lazy(() =>
+const OverviewPage = lazyWithRetry(() =>
   import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage }))
 );
-const ReconcilePage = React.lazy(() =>
+const ReconcilePage = lazyWithRetry(() =>
   import("./pages/ReconcilePage").then((m) => ({ default: m.ReconcilePage }))
 );
-const SettingsPage = React.lazy(() =>
+const SettingsPage = lazyWithRetry(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
-const TaxPage = React.lazy(() =>
+const TaxPage = lazyWithRetry(() =>
   import("./pages/TaxPage").then((m) => ({ default: m.TaxPage }))
 );
-const HoldingDetailPanel = React.lazy(() =>
+const HoldingDetailPanel = lazyWithRetry(() =>
   import("./components/holdings/HoldingDetailPanel").then((m) => ({
     default: m.HoldingDetailPanel,
   }))
 );
-const ManualEventPanel = React.lazy(() =>
+const ManualEventPanel = lazyWithRetry(() =>
   import("./components/holdings/ManualEventPanel").then((m) => ({
     default: m.ManualEventPanel,
   }))
@@ -299,7 +301,9 @@ export const App: React.FC = () => {
   const [settingsInstrumentRequest, setSettingsInstrumentRequest] = useState<number | null>(
     () => settingsPathParts(typeof window === "undefined" ? "" : window.location.hash).instrument
   );
-  const [manualPanelOpen, setManualPanelOpen] = useState(false);
+  const [manualPanelOpen, setManualPanelOpen] = useState(
+    () => initialTab() === "holdings" && hasManualEventDraft()
+  );
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
   const [holdingsNotice, setHoldingsNotice] = useState<string | null>(null);
   const [pendingEditEventId, setPendingEditEventId] = useState<number | null>(null);
@@ -318,7 +322,7 @@ export const App: React.FC = () => {
   const [restoreBanner, setRestoreBanner] = useState<RestoreResponse | null>(null);
   const setBannerError = useCallback((message: string | null) => setBannerErrorState(message), []);
   const { themeMode, resolvedTheme, cycleTheme } = useThemeMode();
-  const { auth, authError, loadAuth } = useAuthStatus(setBannerError);
+  const { auth, setAuth, authError, loadAuth } = useAuthStatus(setBannerError);
   const dataMode = auth?.data_mode === "sample" ? "sample" : "real";
   useEffect(() => {
     setApiDataMode(dataMode);
@@ -490,9 +494,25 @@ export const App: React.FC = () => {
     selectedPan,
     dataEpoch
   );
-  const gChordRef = useRef<number>(0);
 
-  // Sync URL hash for deep-linking right panel & screen
+  // If the session expires in another browser, drop cached portfolio data and return to sign-in
+  // immediately while keeping any in-progress manual transaction draft intact.
+  useEffect(() => {
+    return onUnauthorized(() => {
+      resetData();
+      setHoldingDetail(null);
+      setBannerError(null);
+      setAuth((prev) => (prev ? { ...prev, authenticated: false, scope: "none" } : prev));
+      void loadAuth();
+    });
+  }, [resetData, setHoldingDetail, setBannerError, setAuth, loadAuth]);
+
+  const gChordRef = useRef<number>(0);
+  const prevUrlTabRef = useRef<NavTab>(tab);
+  const applyingHistoryRef = useRef(false);
+
+  // Sync URL hash for deep-linking right panel & screen. Tab switches push a history entry so
+  // browser Back walks through visited pages; sub-state and initial cleanup replace in place.
   useEffect(() => {
     const base = `#${tab}`;
     // Keep a deep-linked instrument, inbox sub-tab or focused sync job in the hash across reloads.
@@ -522,19 +542,28 @@ export const App: React.FC = () => {
     const searchText = cleanSearch.toString() ? `?${cleanSearch.toString()}` : "";
     const nextUrl = buildSameOriginUrl(window.location.pathname, searchText, nextHash);
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    const tabChanged = prevUrlTabRef.current !== tab;
+    prevUrlTabRef.current = tab;
+    const fromHistory = applyingHistoryRef.current;
+    applyingHistoryRef.current = false;
     if (current !== nextUrl) {
       try {
-        window.history.replaceState(null, "", nextUrl);
+        if (tabChanged && !fromHistory) {
+          window.history.pushState(null, "", nextUrl);
+        } else {
+          window.history.replaceState(null, "", nextUrl);
+        }
       } catch {
         // Keep the current URL rather than crashing the app.
       }
     }
   }, [tab, selectedInstrumentId, inboxSubTab, inboxJob, settingsSubTabRequest]);
 
-  // Clean pasted fragments and apply any opaque scope they carry.
+  // Clean pasted fragments and apply browser Back/Forward navigation.
   const [hashPanTick, setHashPanTick] = useState(0);
   useEffect(() => {
-    const onHashChange = () => {
+    const onHistoryChange = () => {
+      applyingHistoryRef.current = true;
       const { panRef, hash } = splitPanFromHash(window.location.hash);
       const { search } = splitPanFromSearch(window.location.search);
       const nextUrl = buildSameOriginUrl(window.location.pathname, search, hash);
@@ -550,8 +579,9 @@ export const App: React.FC = () => {
         pendingPanRefFromUrl.current = panRef;
       }
       const inst = hash.match(/[?&]instrument=(\d+)/);
-      if (inst) setSelectedInstrumentId(Number(inst[1]));
-      const nextTab = hash.replace("#", "").split("?")[0] as NavTab;
+      setSelectedInstrumentId(inst ? Number(inst[1]) : null);
+      const rawTab = hash.replace("#", "").split("?")[0] as NavTab;
+      const nextTab: NavTab = NAV_TABS.includes(rawTab) ? rawTab : "overview";
       const hashQuery = hash.includes("?") ? new URLSearchParams(hash.split("?")[1]) : null;
       if (nextTab === "inbox") {
         const hashJob = hashQuery?.get("job") ?? null;
@@ -559,6 +589,7 @@ export const App: React.FC = () => {
         if (hashJob || hashTab === "jobs") {
           setInboxJob(hashJob);
           setSettingsSubTabRequest("system");
+          prevUrlTabRef.current = "settings";
           setTab("settings");
           setHashPanTick((n) => n + 1);
           return;
@@ -574,11 +605,8 @@ export const App: React.FC = () => {
           setInboxSubTabExplicit(true);
         }
       }
-      if (
-        ["overview", "holdings", "health", "tax", "inbox", "reconcile", "overlap", "settings"].includes(nextTab)
-      ) {
-        setTab(nextTab);
-      }
+      prevUrlTabRef.current = nextTab;
+      setTab(nextTab);
       if (nextTab === "settings") {
         const parts = settingsPathParts(hash);
         setSettingsSubTabRequest(parts.tab);
@@ -587,8 +615,12 @@ export const App: React.FC = () => {
       }
       setHashPanTick((n) => n + 1);
     };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onHistoryChange);
+    window.addEventListener("hashchange", onHistoryChange);
+    return () => {
+      window.removeEventListener("popstate", onHistoryChange);
+      window.removeEventListener("hashchange", onHistoryChange);
+    };
   }, []);
 
   // Resolve the opaque scope after sign-in and clear it if the PAN was removed.
@@ -980,6 +1012,7 @@ export const App: React.FC = () => {
 
   const closeRightPanel = () => {
     if (manualPanelOpen) {
+      clearManualEventDraft();
       setManualPanelOpen(false);
       setManualPrefill(null);
       return;
@@ -1146,6 +1179,8 @@ export const App: React.FC = () => {
         try {
           await fetch("/api/auth/logout", { method: "POST" });
         } finally {
+          clearManualEventDraft();
+          setManualPanelOpen(false);
           resetData();
           setSettingsSubTabRequest(null);
           setHoldingDetail(null);

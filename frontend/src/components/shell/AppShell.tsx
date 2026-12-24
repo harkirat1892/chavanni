@@ -144,6 +144,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
 }) => {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [confirmLeaveSample, setConfirmLeaveSample] = useState(false);
+  const [topBarHeight, setTopBarHeight] = useState(() => (sampleMode ? 88 : 53));
+  const headerRef = useRef<HTMLElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const intentTimerRef = useRef<number | null>(null);
@@ -243,11 +246,30 @@ export const AppShell: React.FC<AppShellProps> = ({
   const mobilePrimaryTabs: NavTab[] = ["overview", "holdings", "health", "tax", "inbox"];
   const mobileMoreTabs: NavTab[] = ["reconcile", "overlap", "settings"];
 
+  useEffect(() => {
+    setConfirmLeaveSample(false);
+    const el = headerRef.current;
+    const fallback = sampleMode ? 88 : 53;
+    if (!el) {
+      setTopBarHeight(fallback);
+      return;
+    }
+    const measure = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      setTopBarHeight(h > 0 ? h : fallback);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [sampleMode]);
+
   return (
     <div
       aria-hidden={ariaHidden || undefined}
       className="min-h-screen flex bg-[var(--cv-surface)] text-[var(--cv-ink)]"
-      style={{ "--cv-top-bar": sampleMode ? "88px" : "53px" } as React.CSSProperties}
+      style={{ "--cv-top-bar": `${topBarHeight}px` } as React.CSSProperties}
     >
       {/* Desktop & Tablet Left Rail: contents spine at xl, 60px at md */}
       <aside aria-label="Left navigation rail" className="hidden md:flex md:flex-col md:w-[60px] xl:w-[188px] shrink-0 border-r border-[var(--cv-rule)] bg-[var(--cv-rail)] sticky top-0 h-screen">
@@ -362,7 +384,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Column + Optional Push Right Panel */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Contextual Top Bar + permanent sample strip */}
-        <header className="sticky top-0 z-30 bg-[var(--cv-surface)] border-b border-[var(--cv-rule-strong)]">
+        <header ref={headerRef} className="sticky top-0 z-30 bg-[var(--cv-surface)] border-b border-[var(--cv-rule-strong)]">
         <div className="h-[52px] px-3 sm:px-6 relative flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="md:hidden shrink-0">
@@ -537,14 +559,39 @@ export const AppShell: React.FC<AppShellProps> = ({
                 Made-up numbers · your ledger is unchanged
               </span>
             </div>
-            <button
-              type="button"
-              title="Leave sample data and delete the sample database"
-              onClick={() => void onLeaveSample?.()}
-              className="shrink-0 px-2 py-0.5 border border-[var(--cv-rule-strong)] bg-transparent text-[12px] font-semibold hover:border-[var(--cv-accent)]"
-            >
-              Leave
-            </button>
+            {confirmLeaveSample ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="hidden sm:inline text-[11.5px] font-semibold text-[var(--cv-ink)]">
+                  Delete sample?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmLeaveSample(false);
+                    void onLeaveSample?.();
+                  }}
+                  className="shrink-0 px-2 py-0.5 border border-[var(--cv-loss)] bg-[var(--cv-loss)] text-white text-[12px] font-semibold"
+                >
+                  Confirm leave
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmLeaveSample(false)}
+                  className="shrink-0 px-2 py-0.5 border border-[var(--cv-rule-strong)] bg-transparent text-[12px] font-semibold hover:border-[var(--cv-accent)]"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                title="Leave sample data and delete the sample database"
+                onClick={() => setConfirmLeaveSample(true)}
+                className="shrink-0 px-2 py-0.5 border border-[var(--cv-rule-strong)] bg-transparent text-[12px] font-semibold hover:border-[var(--cv-accent)]"
+              >
+                Leave
+              </button>
+            )}
           </div>
         )}
         </header>

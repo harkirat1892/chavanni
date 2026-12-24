@@ -1218,7 +1218,7 @@ def get_events(
     conn: DbDep,
     pan_id: str | None = Query(default=None),
     bucket: str = Query(default="all"),
-    limit: int = Query(default=1000, ge=1, le=5000),
+    limit: int | None = Query(default=None, ge=1),
 ) -> list[RecentEventDto]:
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
@@ -1255,7 +1255,7 @@ def get_events(
                     **_statement_fields(ev),
                 )
             )
-            if len(out) >= limit:
+            if limit is not None and len(out) >= limit:
                 break
         return out
 

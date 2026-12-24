@@ -6,6 +6,10 @@ import { ManualEventPanel } from "./ManualEventPanel";
 
 type PanDto = components["schemas"]["PanDto"];
 
+afterEach(() => {
+  window.sessionStorage.clear();
+});
+
 const pans = [
   { pan: "ABCDE1234F", pan_id: "p1", label: "Primary", is_primary: true },
   { pan: "QQQQQ1111Q", pan_id: "p2", label: "Member", is_primary: false },

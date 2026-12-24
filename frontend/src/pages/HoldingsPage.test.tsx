@@ -216,4 +216,22 @@ describe("HoldingsPage positions", () => {
     page([]);
     expect(screen.queryByText("· click row")).toBeNull();
   });
+
+  it("places the NPS panel after holdings when no NPS holdings or accounts exist, and does not cut names at 215px", () => {
+    const { container, unmount } = page([
+      holding(1, "Parag Parikh Flexi Cap Fund - Direct Plan - Growth", "250"),
+    ]);
+    const table = container.querySelector("table.cv-ledger-table") as HTMLElement;
+    const nps = screen.getByRole("region", { name: "NPS holdings" });
+    expect(table.compareDocumentPosition(nps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const nameSpan = within(table).getByText("Parag Parikh Flexi Cap Fund - Direct Plan - Growth");
+    expect(nameSpan.className).not.toContain("max-w-[215px]");
+    unmount();
+
+    const npsHolding = { ...holding(2, "HDFC NPS Scheme E Tier I", "100"), kind: "nps" } as unknown as HoldingDto;
+    const withNps = page([npsHolding]);
+    const tableWithNps = withNps.container.querySelector("table.cv-ledger-table") as HTMLElement;
+    const npsTop = screen.getByRole("region", { name: "NPS holdings" });
+    expect(npsTop.compareDocumentPosition(tableWithNps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });

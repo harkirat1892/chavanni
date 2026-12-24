@@ -79,9 +79,9 @@ export const HoldingsPositionsTab: React.FC<{
           const h = row.original;
           const unmatchedSales = h.unmatched_sales ?? [];
           return (
-            <div className="min-w-[165px]">
-              <div className="font-semibold text-[var(--cv-ink)] flex items-center gap-1.5">
-                <span className="truncate max-w-[215px]">{h.name}</span>
+            <div className="min-w-[200px] max-w-[290px] 2xl:max-w-[420px]">
+              <div className="font-semibold text-[var(--cv-ink)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+                <span className="min-w-0 break-words">{h.name}</span>
                 {h.nps_details?.locked && (
                   <span className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)] shrink-0">
                     Locked
@@ -138,7 +138,7 @@ export const HoldingsPositionsTab: React.FC<{
           const wt = (Number(row.original.market_value) / totalValue) * 100;
           return (
             <div className="inline-flex items-center justify-end gap-1.5">
-              <div className="w-6 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden hidden min-[1400px]:block">
+              <div className="w-6 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden hidden 2xl:block">
                 <div
                   className="h-full rounded-full bg-[var(--cv-accent)]"
                   style={{ width: `${Math.min(100, wt * 4)}%` }}
@@ -385,6 +385,7 @@ export const HoldingsPositionsTab: React.FC<{
         <LedgerTable
           data={filteredHoldings}
           columns={posColumns}
+          compact
           emptyMessage={
             holdings.length === 0
               ? "No holdings yet. Import a statement or add a transaction."

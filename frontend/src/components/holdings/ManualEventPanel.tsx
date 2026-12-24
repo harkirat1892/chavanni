@@ -15,6 +15,12 @@ import {
   submittedQuantity,
   supportsCatalogSearch,
 } from "../../lib/manualEntry";
+import {
+  clearManualEventDraft,
+  readManualEventDraft,
+  writeManualEventDraft,
+  type ManualDraftState,
+} from "../../lib/manualDraft";
 import { ManualEventFields } from "./ManualEventFields";
 
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
@@ -69,34 +75,48 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const [searchResults, setSearchResults] = useState<InstrumentSearchDto[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [customPanMode, setCustomPanMode] = useState(false);
-  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
+  const initialDraftRef = useRef<ManualDraftState | null>(
+    prefill ? null : readManualEventDraft()
+  );
+  const [saveKey, setSaveKey] = useState(
+    () => initialDraftRef.current?.saveKey ?? makeSaveKey()
+  );
   const skipSearchForRef = useRef<string | null>(null);
   const kindInputRef = useRef<HTMLSelectElement | null>(null);
   // The key stays the same until a save is answered, also when fields change: after a lost answer
   // the first version may be saved already, and only the server can tell. Closing the form removes
   // it, so the next one starts with a new key.
 
-  const [mForm, setMForm] = useState({
-    pan: pans[0]?.pan || "",
-    kind: "equity",
-    name: "",
-    ticker: "",
-    isin: "",
-    event_type: "BUY",
-    trade_date: todayIst(),
-    quantity: "1",
-    price: "",
-    amount: "",
-    fees: "0",
-    employee_amount: "",
-    employer_amount: "",
-    taxable_corpus: "",
-    account_id: "",
-    account_external_id: "",
-    fd_reference: "",
-    fd_rate_pct: "",
-    fd_maturity_date: "",
+  const [mForm, setMForm] = useState(() => {
+    const base = {
+      pan: pans[0]?.pan || "",
+      kind: "equity",
+      name: "",
+      ticker: "",
+      isin: "",
+      event_type: "BUY",
+      trade_date: todayIst(),
+      quantity: "1",
+      price: "",
+      amount: "",
+      fees: "0",
+      employee_amount: "",
+      employer_amount: "",
+      taxable_corpus: "",
+      account_id: "",
+      account_external_id: "",
+      fd_reference: "",
+      fd_rate_pct: "",
+      fd_maturity_date: "",
+    };
+    const saved = initialDraftRef.current?.form;
+    return saved ? { ...base, ...saved } : base;
   });
+
+  useEffect(() => {
+    if (!open) return;
+    writeManualEventDraft({ form: mForm, saveKey });
+  }, [open, mForm, saveKey]);
 
   useEffect(() => {
     if (!mForm.pan && pans[0]?.pan) {
@@ -299,6 +319,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     setFormErr(null);
     try {
       const result = await onAddManualEvent(payload);
+      clearManualEventDraft();
       setSaveKey(makeSaveKey());
       const accountLabel = result?.account_label?.trim();
       if (accountLabel) onSaved?.(`Saved in ${accountLabel}`);
@@ -433,7 +454,10 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       open={open}
       title="Add manual transaction or asset"
       subtitle="Adds a dated transaction you can edit or reverse later"
-      onClose={onClose}
+      onClose={() => {
+        clearManualEventDraft();
+        onClose();
+      }}
     >
       <form onSubmit={submitManual} className="space-y-3 text-[13px]">
         <ManualEventFields

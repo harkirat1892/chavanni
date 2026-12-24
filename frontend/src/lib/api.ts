@@ -2,6 +2,27 @@
 
 let currentDataMode: "real" | "sample" = "real";
 
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+/** Subscribe to 401 responses from protected `/api/` endpoints so the app can return to sign-in. */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener();
+    } catch {
+      // Never let a listener failure mask the ApiError.
+    }
+  }
+}
+
 /** Remember which data set the page is showing so a leftover tab cannot write after a switch. */
 export function setApiDataMode(mode: string): void {
   currentDataMode = mode === "sample" ? "sample" : "real";
@@ -99,6 +120,9 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     if (!parsedJson && res.status === 501 && url.startsWith("/api/")) {
       msg =
         "API request returned 501 (Not Implemented). Check that Chavanni — not another local server — is running on the API port.";
+    }
+    if (res.status === 401 && url.startsWith("/api/") && !url.startsWith("/api/auth/")) {
+      notifyUnauthorized();
     }
     throw new ApiError(res.status, msg, detail, body);
   }
