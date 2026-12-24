@@ -1281,28 +1281,29 @@ def _portfolio_value_on(
     return _portfolio_values_on_dates(ledger, [target_date], pan=pan, bucket=bucket)[0]
 
 
-def _portfolio_values_on_dates(
+def _portfolio_values_and_chain_on_dates(
     ledger: Ledger,
     dates: list[date],
     *,
     pan: str | None = None,
     bucket: str | None = None,
     exclude_instruments: Collection[int] = (),
+    chain_exclude_instruments: Collection[int] = (),
     price_needed_on: Collection[date] = (),
     old_price_ids: set[int] | None = None,
-) -> list[tuple[Decimal, Decimal]]:
-    """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
+) -> tuple[list[tuple[Decimal, Decimal]], list[Decimal]]:
+    """Return `(values, chain_values)` for each sorted unique date using ONE replay pass.
 
-    `exclude_instruments` leaves out the whole history of those instruments, as `portfolio_cashflows`
-    does for their flows. Valuation uses one shared `price_on()` for stored and trade prices.
-    `old_price_ids` collects the instruments with daily prices that had none near a date in
-    `price_needed_on`.
+    `exclude_instruments` leaves out the whole history of those instruments from both series.
+    `chain_exclude_instruments` additionally leaves those instruments out of `chain_values`
+    without re-running `replay_checkpoints` or repeating `price_on` lookups.
     """
     if not dates:
-        return []
+        return [], []
     cps = replay_checkpoints(ledger, dates)
+    chain_excl = set(chain_exclude_instruments)
 
-    scoped: list[tuple[int, int, list]] = []
+    scoped: list[tuple[int, int, list, bool]] = []
     for (acc_id, inst_id), series in cps.items():
         acc = ledger.accounts.get(acc_id)
         if acc is None or (pan and acc.owner_pan != pan):
@@ -1310,18 +1311,22 @@ def _portfolio_values_on_dates(
         inst = ledger.instruments[inst_id]
         if inst_id in exclude_instruments or not inst.matches_bucket(bucket):
             continue
-        scoped.append((acc_id, inst_id, series))
+        scoped.append((acc_id, inst_id, series, inst_id not in chain_excl))
 
     out: list[tuple[Decimal, Decimal]] = []
+    chain_out: list[Decimal] = []
     for i, d in enumerate(dates):
         total_val = ZERO
         total_cost = ZERO
+        chain_val = ZERO
         px_cache: dict[tuple[int, int], Decimal | None] = {}
-        for acc_id, inst_id, series in scoped:
+        for acc_id, inst_id, series, in_chain in scoped:
             units, cost, cash_val, known_cost, pending_units = series[i]
             if cash_val is not None:
                 total_val += cash_val
                 total_cost += cost
+                if in_chain:
+                    chain_val += cash_val
                 continue
             valued_units = units + pending_units
             if valued_units <= ZERO:
@@ -1346,9 +1351,42 @@ def _portfolio_values_on_dates(
                 ):
                     old_price_ids.add(inst_id)
             px = px_cache[cache_key]
-            total_val += valued_units * px if px is not None else cost
+            row_val = valued_units * px if px is not None else cost
+            total_val += row_val
+            if in_chain:
+                chain_val += row_val
         out.append((total_val, total_cost))
-    return out
+        chain_out.append(chain_val)
+    return out, chain_out
+
+
+def _portfolio_values_on_dates(
+    ledger: Ledger,
+    dates: list[date],
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+    exclude_instruments: Collection[int] = (),
+    price_needed_on: Collection[date] = (),
+    old_price_ids: set[int] | None = None,
+) -> list[tuple[Decimal, Decimal]]:
+    """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
+
+    `exclude_instruments` leaves out the whole history of those instruments, as `portfolio_cashflows`
+    does for their flows. Valuation uses one shared `price_on()` for stored and trade prices.
+    `old_price_ids` collects the instruments with daily prices that had none near a date in
+    `price_needed_on`.
+    """
+    values, _ = _portfolio_values_and_chain_on_dates(
+        ledger,
+        dates,
+        pan=pan,
+        bucket=bucket,
+        exclude_instruments=exclude_instruments,
+        price_needed_on=price_needed_on,
+        old_price_ids=old_price_ids,
+    )
+    return values
 
 def _downsample(points: list[TwrPoint], max_points: int) -> list[TwrPoint]:
     if max_points < 2 or len(points) <= max_points:
@@ -1585,27 +1623,21 @@ def twr_and_series(
             linked = False  # whether any step had money in the counted instruments at its start
             points: list[TwrPoint] = []
             old_price_ids: set[int] = set()
-            values = _portfolio_values_on_dates(
+            values, chain_values = _portfolio_values_and_chain_on_dates(
                 ledger,
                 dates,
                 pan=pan,
                 bucket=bucket,
+                chain_exclude_instruments=twr_left_out,
                 # The price on the last day has its own `price_stale` rule.
                 price_needed_on=({eff_start} | {d for d, flow in flows_by_date.items() if flow})
                 - {end},
                 old_price_ids=old_price_ids,
             )
-            chain_values = (
-                _portfolio_values_on_dates(
-                    ledger, dates, pan=pan, bucket=bucket, exclude_instruments=twr_left_out
-                )
-                if twr_left_out
-                else values
-            )
 
             for i, d in enumerate(dates):
                 val, inv = values[i]
-                chain_val = chain_values[i][0]
+                chain_val = chain_values[i]
                 if i > 0:
                     net_flow = flows_by_date.get(d, ZERO)
                     if prev_val > ZERO:

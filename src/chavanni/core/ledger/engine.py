@@ -5542,7 +5542,6 @@ def _replay_core(
     }
     cps = checkpoints or []
     n_cps = len(cps)
-    cps_set = set(cps)
     cp_out: dict[tuple[int, int], list[Checkpoint]] = {}
     cycle_action_ids, cycle_instrument_ids = _corporate_action_cycle_ids(ledger)
     matches = move_matches(ledger, cutoff) if carry_moves else EventPairMatches()
@@ -6498,7 +6497,6 @@ def _replay_core(
             {ev.trade_date for ev in events_all}
             | {step.on for step in action_steps}
             | {entry[0] for entry in group_produced}
-            | (cps_set if n_cps else set())
             | (cut_meta.needed_dates if cut_meta is not None else set())
         )
         folio_link_members: dict[int, list[int]] = {
@@ -6559,6 +6557,13 @@ def _replay_core(
 
         ev_idx = 0
         produced_idx = 0
+        cp_idx = 0
+        cp_dirty = False
+        last_cp: dict[int, Checkpoint] = (
+            {aid: (ZERO, ZERO, None, ZERO, ZERO) for aid in all_account_ids}
+            if n_cps
+            else {}
+        )
 
         def _run_action_step(
             step: object,
@@ -6604,6 +6609,19 @@ def _replay_core(
                         _assigned.away[target] = gone * after[target] / before[target]
 
         for day in timeline_dates:
+            # Emit any checkpoint dates strictly before `day` using the already-computed
+            # state, so quiet checkpoint dates cost O(1) instead of re-running the day loop.
+            if n_cps and cp_idx < n_cps and cps[cp_idx] < day:
+                if cp_dirty:
+                    for aid in all_account_ids:
+                        last_cp[aid] = _lots_checkpoint(
+                            lots_by_acc[aid], _pending_units_for(awaiting_credit, aid)
+                        )
+                    cp_dirty = False
+                while cp_idx < n_cps and cps[cp_idx] < day:
+                    for aid in all_account_ids:
+                        lot_cps[aid].append(last_cp[aid])
+                    cp_idx += 1
             day_end = ev_idx
             while day_end < len(events_all) and events_all[day_end].trade_date == day:
                 day_end += 1
@@ -7550,13 +7568,18 @@ def _replay_core(
             if updates:
                 _apply_pending_updates(awaiting_credit, corporate_action_effects, updates)
 
-            if n_cps and day in cps_set:
-                for aid in all_account_ids:
-                    lot_cps[aid].append(
-                        _lots_checkpoint(
+            if n_cps:
+                if cp_idx < n_cps and cps[cp_idx] == day:
+                    for aid in all_account_ids:
+                        cp_val = _lots_checkpoint(
                             lots_by_acc[aid], _pending_units_for(awaiting_credit, aid)
                         )
-                    )
+                        last_cp[aid] = cp_val
+                        lot_cps[aid].append(cp_val)
+                    cp_idx += 1
+                    cp_dirty = False
+                elif cp_idx < n_cps:
+                    cp_dirty = True
 
         while ca_idx < len(action_steps):
             _run_action_step_guarded(
@@ -7581,6 +7604,18 @@ def _replay_core(
         pending_bonus_credits.extend(
             p.effect for p in awaiting_credit.values() if p.effect.credited_units > ZERO
         )
+
+        if n_cps and cp_idx < n_cps:
+            if cp_dirty:
+                for aid in all_account_ids:
+                    last_cp[aid] = _lots_checkpoint(
+                        lots_by_acc[aid], _pending_units_for(awaiting_credit, aid)
+                    )
+                cp_dirty = False
+            while cp_idx < n_cps:
+                for aid in all_account_ids:
+                    lot_cps[aid].append(last_cp[aid])
+                cp_idx += 1
 
         for aid in all_account_ids:
             lots = lots_by_acc[aid]

@@ -246,3 +246,35 @@ def test_overview_reuses_replay_and_avoids_quadratic_event_scans(
     assert reconcile_checkpoints <= 2
     # Event scanning must scale linearly with events, not O(holdings x events).
     assert reason_calls <= len(ledger.events) * 6
+
+
+def test_portfolio_values_and_chain_matches_separate_passes(tmp_path: Path, monkeypatch) -> None:
+    from chavanni.core.analytics import returns as returns_mod
+    from chavanni.core.analytics.returns import _portfolio_values_and_chain_on_dates
+
+    _, ledger = _seeded(tmp_path)
+    first = min(ev.trade_date for ev in ledger.events)
+    dates = _sample_dates(first, ledger.as_of, {ev.trade_date for ev in ledger.events})
+    excluded = {sorted(ledger.instruments.keys())[0], sorted(ledger.instruments.keys())[-1]}
+
+    cp_calls = 0
+    orig_cp = returns_mod.replay_checkpoints
+
+    def _count_cp(*args, **kwargs):
+        nonlocal cp_calls
+        cp_calls += 1
+        return orig_cp(*args, **kwargs)
+
+    monkeypatch.setattr(returns_mod, "replay_checkpoints", _count_cp)
+
+    values, chain_values = _portfolio_values_and_chain_on_dates(
+        ledger, dates, chain_exclude_instruments=excluded
+    )
+    assert cp_calls == 1
+
+    expected_values = _portfolio_values_on_dates(ledger, dates)
+    expected_chain = [
+        v[0] for v in _portfolio_values_on_dates(ledger, dates, exclude_instruments=excluded)
+    ]
+    assert values == expected_values
+    assert chain_values == expected_chain
