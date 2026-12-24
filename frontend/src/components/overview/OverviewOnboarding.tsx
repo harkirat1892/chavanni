@@ -96,7 +96,7 @@ export const OverviewOnboarding: React.FC<{
           </li>
           <li>
             The PDF is emailed to the address registered in your folios, protected with the
-            password you set. Upload it in Inbox → Import statement; enter the password there or
+            password you set. Upload it in Inbox → Import; enter the password there or
             save it first in Settings → Security &amp; Secrets.
           </li>
         </ol>

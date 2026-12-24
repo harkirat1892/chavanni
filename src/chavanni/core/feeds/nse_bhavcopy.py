@@ -49,6 +49,7 @@ class BhavcopyRow:
     isin: str
     close_price: Decimal
     prev_close: Decimal | None
+    name: str | None = None
 
 
 def parse_bhavcopy_csv(
@@ -64,6 +65,7 @@ def parse_bhavcopy_csv(
         dt_str = str(raw.get("TradDt") or "").strip()
         cls_str = str(raw.get("ClsPric") or "").strip()
         prv_str = str(raw.get("PrvsClsgPric") or "").strip()
+        inst_name = str(raw.get("FinInstrmNm") or "").strip() or None
         if not isin or not symbol or not dt_str or not cls_str:
             continue
         try:
@@ -95,6 +97,7 @@ def parse_bhavcopy_csv(
                 isin=isin,
                 close_price=cls,
                 prev_close=prv,
+                name=inst_name,
             )
         )
     return out
@@ -540,8 +543,9 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                 # Store EQ/ETF/SGB catalog items only for EQ/BE series to keep DB lean
                 if r.series not in ("EQ", "BE"):
                     continue
+                inst_display_name = r.name or r.symbol
                 is_etf = is_etf_instrument(
-                    kind="equity", name=r.symbol, ticker=r.symbol, isin=r.isin
+                    kind="equity", name=inst_display_name, ticker=r.symbol, isin=r.isin
                 )
                 kind = "etf" if is_etf else "equity"
                 cur = conn.execute(
@@ -549,9 +553,15 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                     INSERT INTO instruments (kind, isin, ticker, exchange, name, currency)
                     VALUES (?, ?, ?, 'NSE', ?, 'INR')
                     ON CONFLICT(isin) DO UPDATE SET
-                        ticker = COALESCE(instruments.ticker, excluded.ticker)
+                        ticker = COALESCE(instruments.ticker, excluded.ticker),
+                        name = CASE
+                            WHEN (instruments.name = instruments.ticker OR instruments.name = '')
+                                 AND excluded.name != excluded.ticker
+                            THEN excluded.name
+                            ELSE instruments.name
+                        END
                     """,
-                    (kind, r.isin, r.symbol, r.symbol),
+                    (kind, r.isin, r.symbol, inst_display_name),
                 )
                 inst_id = int(cur.lastrowid) if cur.lastrowid else int(
                     isin_map(conn)[r.isin]["id"]

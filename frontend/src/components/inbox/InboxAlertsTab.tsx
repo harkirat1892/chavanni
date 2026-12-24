@@ -32,7 +32,7 @@ function maskAlertText(text: string, privacy: boolean): string {
 function linkLabelFor(link: string): string {
   if (link.startsWith("/tax")) return "Open Tax";
   if (link.startsWith("/holdings")) return "Open Holdings";
-  if (link.startsWith("/health")) return "Open Data Health";
+  if (link.startsWith("/health")) return "Open Quality";
   if (link.includes("tab=review")) return "Open To review";
   if (link.includes("tab=upload")) return "Open Import";
   if (link.includes("tab=jobs")) return "Open Sync jobs";

@@ -847,7 +847,7 @@ def test_fix_links_only_where_the_app_can_fix_and_split_gets_no_2018_reason(tmp_
         assert "fmv_2018_missing" not in _reason_codes(hs["SPL"]["quality"])
         assert "holding_period_unverified" in _reason_codes(hs["SPL"]["quality"])
         cost = _reason(hs["UK"]["quality"], "cost_unknown")
-        assert cost["link_path"] == "/holdings"
+        assert cost["link_path"] == f"/holdings?instrument={unknown}&enter_cost=1"
         assert cost["link_label"]
         # Tax row / tax total have the model's sentences for what to do.
         rows = client.get(f"/api/gains?fy={FY}&pan_id={_pid(conn)}").json()

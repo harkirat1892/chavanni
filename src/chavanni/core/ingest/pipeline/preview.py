@@ -1076,7 +1076,7 @@ def preview_statement(
             diff_events.append(
                 DiffEvent(
                     status="duplicate",
-                    reason="Ignored instrument (manage in Settings → System & Backups)",
+                    reason="Ignored instrument (manage in Settings → Sync & Backups)",
                     account_key=ev.account_key,
                     account_label=acc_label,
                     instrument_key=ev.instrument_key,
@@ -1286,7 +1286,7 @@ def preview_statement(
         names = sorted(set(ignored_ev_counts.keys()) | ignored_snap_names)
         warnings.append(
             f"Skipped {tot_ev} event(s) and {ignored_snap_count} snapshot(s) for ignored instrument(s): "
-            f"{', '.join(names)} (manage in Settings → System & Backups)."
+            f"{', '.join(names)} (manage in Settings → Sync & Backups)."
         )
 
     info_notes: list[str] = []

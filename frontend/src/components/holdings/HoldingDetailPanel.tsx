@@ -46,6 +46,9 @@ export interface HoldingDetailPanelProps {
   /** Open the 31-Jan-2018 value form (from a fix link, for held or sold-out instruments). */
   openFmv?: boolean;
   onFmvOpenHandled?: () => void;
+  /** Open the cost & purchase-date entry form for the first eligible lot (from a fix link). */
+  openCostEntry?: boolean;
+  onCostEntryOpenHandled?: () => void;
   /** Reload every figure after the 31-Jan-2018 value is saved or removed. */
   onFmvChanged: () => Promise<void>;
   pans?: PanDto[];
@@ -75,6 +78,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onEditEventHandled,
   openFmv = false,
   onFmvOpenHandled,
+  openCostEntry = false,
+  onCostEntryOpenHandled,
   onFmvChanged,
   pans,
   accounts = [],
@@ -116,7 +121,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const [panelBonusCreditDate, setPanelBonusCreditDate] = useState<string | null>(null);
   const taxClassRef = useRef<HTMLDivElement | null>(null);
   const fmvRef = useRef<HTMLDivElement | null>(null);
+  const costEntryRef = useRef<HTMLDivElement | null>(null);
   const [fmvEditSignal, setFmvEditSignal] = useState(0);
+  const [costEntryFocusSignal, setCostEntryFocusSignal] = useState(0);
 
   useEffect(() => {
     setEditingEvId(null);
@@ -153,6 +160,53 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     onFmvOpenHandled?.();
   }, [detail, openFmv, onFmvOpenHandled]);
 
+  const findCostEntryEventId = (): number | null => {
+    if (!detail) return null;
+    const schemeChangeEventIds = new Set(
+      detail.events.filter((e) => e.nps_scheme_change).map((e) => String(e.id))
+    );
+    const lot = detail.lots.find(
+      (l) =>
+        l.event_id !== null &&
+        !l.cost_unknown_from_charge &&
+        !schemeChangeEventIds.has(String(l.event_id)) &&
+        (l.quality.reasons ?? []).some(
+          (r) => r.code === "cost_unknown" || r.code === "purchase_date_unknown"
+        )
+    );
+    if (lot?.event_id != null) return lot.event_id;
+    const ev = detail.events.find(
+      (e) =>
+        !e.nps_scheme_change &&
+        (e.quality?.reasons ?? []).some(
+          (r) => r.code === "cost_unknown" || r.code === "purchase_date_unknown"
+        )
+    );
+    return ev?.id ?? null;
+  };
+
+  useEffect(() => {
+    if (!detail || !openCostEntry) return;
+    const targetEvId = findCostEntryEventId();
+    if (targetEvId != null) {
+      setMutErr(null);
+      setEditingEvId(null);
+      setCostEntryEvId(targetEvId);
+      setCostEntryFocusSignal((n) => n + 1);
+    }
+    onCostEntryOpenHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail, openCostEntry, onCostEntryOpenHandled]);
+
+  useEffect(() => {
+    if (costEntryEvId === null) return;
+    const el = costEntryRef.current;
+    if (!el) return;
+    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const firstInput = el.querySelector<HTMLElement>("input, select, textarea, button");
+    firstInput?.focus();
+  }, [costEntryEvId, costEntryFocusSignal]);
+
   // Any change to the edit form while a shortfall notice is open clears the notice, so
   // confirming can never submit an older payload.
   useEffect(() => {
@@ -170,20 +224,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
 
   const canHandlePanelFix = (q: QualityLike): boolean => {
     if (!detail) return false;
-    const schemeChangeEventIds = new Set(
-      detail.events.filter((e) => e.nps_scheme_change).map((e) => String(e.id))
-    );
     const codes = new Set((q.reasons ?? []).map((r) => r.code));
     if (codes.has("cost_unknown") || codes.has("purchase_date_unknown")) {
-      return detail.lots.some(
-        (l) =>
-          l.event_id !== null &&
-          !l.cost_unknown_from_charge &&
-          !schemeChangeEventIds.has(String(l.event_id)) &&
-          (l.quality.reasons ?? []).some(
-            (r) => r.code === "cost_unknown" || r.code === "purchase_date_unknown"
-          )
-      );
+      return findCostEntryEventId() !== null;
     }
     if (codes.has("classification_guessed")) {
       return detail.holding.kind === "mutual_fund" || detail.holding.kind === "etf";
@@ -204,28 +247,21 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     if (codes.has("fmv_2018_missing")) {
       return detail.fmv_2018_applicable || detail.fmv_2018_01_31 !== null || fmvMissing(detail);
     }
+    if (codes.has("custom_price_old")) {
+      return true;
+    }
     return false;
   };
   const handlePanelFix = (q: QualityLike): boolean => {
     if (!detail) return false;
-    const schemeChangeEventIds = new Set(
-      detail.events.filter((e) => e.nps_scheme_change).map((e) => String(e.id))
-    );
     const codes = new Set((q.reasons ?? []).map((r) => r.code));
     if (codes.has("cost_unknown") || codes.has("purchase_date_unknown")) {
-      const lot = detail.lots.find(
-        (l) =>
-          l.event_id !== null &&
-          !l.cost_unknown_from_charge &&
-          !schemeChangeEventIds.has(String(l.event_id)) &&
-          (l.quality.reasons ?? []).some(
-            (r) => r.code === "cost_unknown" || r.code === "purchase_date_unknown"
-          )
-      );
-      if (lot?.event_id != null) {
+      const targetEvId = findCostEntryEventId();
+      if (targetEvId != null) {
         setMutErr(null);
         setEditingEvId(null);
-        setCostEntryEvId(lot.event_id);
+        setCostEntryEvId(targetEvId);
+        setCostEntryFocusSignal((n) => n + 1);
         return true;
       }
       return false;
@@ -268,6 +304,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       fmvRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
       (fmvRef.current as HTMLElement | null)?.focus();
       setFmvEditSignal((n) => n + 1);
+      return true;
+    }
+    if (codes.has("custom_price_old")) {
+      onQuickAddTransaction(detail.holding);
       return true;
     }
     return false;
@@ -364,25 +404,27 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               const ev = detail.events.find((e) => e.id === costEntryEvId);
               if (!ev) return null;
               return (
-                <CostEntryForm
-                  key={ev.id}
-                  event={ev}
-                  privacy={privacy}
-                  busy={mutBusy}
-                  onCancel={() => {
-                    setMutErr(null);
-                    setCostEntryEvId(null);
-                  }}
-                  onSubmit={async (payload) => {
-                    setMutBusy(true);
-                    try {
-                      await onEditEvent(ev.id, payload);
+                <div ref={costEntryRef}>
+                  <CostEntryForm
+                    key={ev.id}
+                    event={ev}
+                    privacy={privacy}
+                    busy={mutBusy}
+                    onCancel={() => {
+                      setMutErr(null);
                       setCostEntryEvId(null);
-                    } finally {
-                      setMutBusy(false);
-                    }
-                  }}
-                />
+                    }}
+                    onSubmit={async (payload) => {
+                      setMutBusy(true);
+                      try {
+                        await onEditEvent(ev.id, payload);
+                        setCostEntryEvId(null);
+                      } finally {
+                        setMutBusy(false);
+                      }
+                    }}
+                  />
+                </div>
               );
             })()}
 

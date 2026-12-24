@@ -625,4 +625,19 @@ describe("ManualEventPanel edge cases", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("shows No matches when catalog search returns no results", async () => {
+    const fetchMock = vi.fn(async (_url: string) => ({
+      ok: true,
+      json: async () => [],
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderPanel();
+      fireEvent.change(screen.getByLabelText(/Search NSE/), { target: { value: "nonexistent co" } });
+      expect(await screen.findByText("No matches")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

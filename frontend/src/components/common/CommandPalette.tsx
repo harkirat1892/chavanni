@@ -1,18 +1,25 @@
 import {
   Activity,
   ArrowLeftRight,
+  Bell,
+  Database,
   Eye,
   FileSpreadsheet,
+  History,
   Inbox,
   Keyboard,
   Layers,
   LayoutDashboard,
+  Lock,
+  Network,
   PieChart,
   Plus,
+  Puzzle,
   RefreshCw,
   Search,
   Settings,
   SunMoon,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -35,7 +42,14 @@ export interface CommandPaletteProps {
   privacy: boolean;
   themeMode: ThemeMode;
   holdings: HoldingDto[];
-  onNavigate: (tab: NavTab, extra?: { instrumentId?: number }) => void;
+  onNavigate: (
+    tab: NavTab,
+    extra?: {
+      instrumentId?: number;
+      inboxSubTab?: "review" | "alerts" | "upload" | "history";
+      settingsSubTab?: "family" | "system" | "extensions" | "security" | "mcp";
+    }
+  ) => void;
   onSelectPan: (pan: string) => void;
   onOpenManual: () => void;
   onSyncAll: () => void;
@@ -49,6 +63,7 @@ interface PaletteItem {
   section: string;
   label: string;
   sub?: string;
+  keywords?: string;
   shortcut?: string;
   icon: React.ComponentType<{ className?: string }>;
   onSelect: () => void;
@@ -170,10 +185,47 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "nav-inbox",
         section: "Navigate",
         label: "Inbox",
-        sub: "Upload CAS PDFs, Zerodha, CDSL & sync jobs",
+        sub: "To review, alerts, import statements & history",
+        keywords: "inbox review alerts import upload cas csv zerodha cdsl history",
         shortcut: "g i",
         icon: Inbox,
         onSelect: () => onNavigate("inbox"),
+      },
+      {
+        id: "nav-inbox-import",
+        section: "Navigate",
+        label: "Import statements",
+        sub: "Inbox → Import · Upload CAS PDFs, Zerodha, CDSL & CSV",
+        keywords: "import upload statement cas pdf csv template broker zerodha cdsl",
+        icon: Upload,
+        onSelect: () => onNavigate("inbox", { inboxSubTab: "upload" }),
+      },
+      {
+        id: "nav-inbox-review",
+        section: "Navigate",
+        label: "To review",
+        sub: "Inbox → To review · Approve proposed transactions & corporate actions",
+        keywords: "review queue proposals approve dismiss",
+        icon: Inbox,
+        onSelect: () => onNavigate("inbox", { inboxSubTab: "review" }),
+      },
+      {
+        id: "nav-inbox-alerts",
+        section: "Navigate",
+        label: "Alerts & webhooks",
+        sub: "Inbox → Alerts · Active alerts, alert rules & phone webhooks",
+        keywords: "alert alerts notification notifications webhook webhooks telegram ntfy discord slack",
+        icon: Bell,
+        onSelect: () => onNavigate("inbox", { inboxSubTab: "alerts" }),
+      },
+      {
+        id: "nav-inbox-history",
+        section: "Navigate",
+        label: "Import history",
+        sub: "Inbox → History · Imported files, reread & undo",
+        keywords: "history imports undo reread",
+        icon: History,
+        onSelect: () => onNavigate("inbox", { inboxSubTab: "history" }),
       },
       {
         id: "nav-reconcile",
@@ -197,10 +249,47 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "nav-settings",
         section: "Navigate",
         label: "Settings",
-        sub: "Family PANs, backups, passkeys & MCP agents",
+        sub: "Family PANs, sync & backups, extensions, security & connected apps",
+        keywords: "settings family pan sync backups extensions plugins recipes security passkeys mcp tokens",
         shortcut: "g s",
         icon: Settings,
         onSelect: () => onNavigate("settings"),
+      },
+      {
+        id: "nav-settings-system",
+        section: "Navigate",
+        label: "Sync & Backups",
+        sub: "Settings → Sync & Backups · Feed sync jobs, schedules, backups & ignored holdings",
+        keywords: "sync jobs schedule backup backups restore ignored instruments",
+        icon: Database,
+        onSelect: () => onNavigate("settings", { settingsSubTab: "system" }),
+      },
+      {
+        id: "nav-settings-extensions",
+        section: "Navigate",
+        label: "Extensions & broker recipes",
+        sub: "Settings → Extensions · Plugins, broker CSV recipes & corporate-action proposer",
+        keywords: "extension extensions plugin plugins wasm recipe recipes broker csv",
+        icon: Puzzle,
+        onSelect: () => onNavigate("settings", { settingsSubTab: "extensions" }),
+      },
+      {
+        id: "nav-settings-security",
+        section: "Navigate",
+        label: "Security & Secrets",
+        sub: "Settings → Security & Secrets · Passkeys, sessions, recovery key & CAS passwords",
+        keywords: "security secrets passkey passkeys session recovery password",
+        icon: Lock,
+        onSelect: () => onNavigate("settings", { settingsSubTab: "security" }),
+      },
+      {
+        id: "nav-settings-mcp",
+        section: "Navigate",
+        label: "Connected apps & AI",
+        sub: "Settings → Connected apps & AI · API tokens, REST access & MCP setup",
+        keywords: "token tokens api bearer mcp connected apps ai",
+        icon: Network,
+        onSelect: () => onNavigate("settings", { settingsSubTab: "mcp" }),
       },
       {
         id: "act-manual",
@@ -288,6 +377,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       (item) =>
         item.label.toLowerCase().includes(q) ||
         (item.sub && item.sub.toLowerCase().includes(q)) ||
+        (item.keywords && item.keywords.toLowerCase().includes(q)) ||
         item.section.toLowerCase().includes(q)
     );
   }, [

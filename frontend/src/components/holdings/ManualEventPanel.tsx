@@ -67,6 +67,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const [sharedFolio, setSharedFolio] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<InstrumentSearchDto[]>([]);
+  const [searchDoneQuery, setSearchDoneQuery] = useState<string | null>(null);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [customPanMode, setCustomPanMode] = useState(false);
   const [saveKey, setSaveKey] = useState(() => makeSaveKey());
@@ -110,6 +111,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       setManualShortfall(null);
       setSearchQuery("");
       setSearchResults([]);
+      setSearchDoneQuery(null);
       setDropdownOpen(false);
       skipSearchForRef.current = null;
       setCustomPanMode(pans.length === 0);
@@ -148,15 +150,19 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   useEffect(() => {
     if (!open || !supportsCatalogSearch(mForm.kind)) {
       setSearchResults([]);
+      setSearchDoneQuery(null);
       setDropdownOpen(false);
       return;
     }
     const q = searchQuery.trim();
     if (!q || skipSearchForRef.current === q) {
       setSearchResults([]);
+      setSearchDoneQuery(null);
+      setDropdownOpen(false);
       return;
     }
     skipSearchForRef.current = null;
+    setSearchDoneQuery(null);
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
@@ -167,6 +173,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           const rows = (await res.json()) as InstrumentSearchDto[];
           if (!cancelled) {
             setSearchResults(rows);
+            setSearchDoneQuery(q);
             setDropdownOpen(true);
           }
         }
@@ -368,7 +375,11 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           <input
             type="search"
             value={searchQuery}
-            onFocus={() => searchResults.length > 0 && setDropdownOpen(true)}
+            onFocus={() => {
+              if (searchResults.length > 0 || (searchDoneQuery !== null && searchDoneQuery === searchQuery.trim())) {
+                setDropdownOpen(true);
+              }
+            }}
             onChange={(e) => {
               skipSearchForRef.current = null;
               setSearchQuery(e.target.value);
@@ -379,9 +390,13 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           />
         </div>
       </label>
-      {dropdownOpen && searchResults.length > 0 && (
+      {dropdownOpen && (searchResults.length > 0 || (searchDoneQuery !== null && searchDoneQuery === searchQuery.trim())) && (
         <div className="absolute z-40 mt-1 w-full max-h-56 overflow-y-auto rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] divide-y divide-[var(--cv-rule)]">
-          {searchResults.map((item) => (
+          {searchResults.length === 0 ? (
+            <div role="status" className="px-3 py-2 text-[12px] text-[var(--cv-ink-muted)]">
+              No matches
+            </div>
+          ) : searchResults.map((item) => (
             <button
               key={item.id}
               type="button"

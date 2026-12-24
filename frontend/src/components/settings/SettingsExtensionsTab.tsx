@@ -830,7 +830,7 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
             <p className="text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
               Reads downloaded NSE corporate-action files and BSE-only bhavcopy data to propose
               splits, bonuses, ISIN changes, and &ldquo;Needs details&rdquo; notices in{" "}
-              <strong>Inbox → Review</strong>. Every proposal waits for your approval and never
+              <strong>Inbox → To review</strong>. Every proposal waits for your approval and never
               edits your ledger on its own.
             </p>
           </div>

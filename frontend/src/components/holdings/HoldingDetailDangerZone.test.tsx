@@ -34,7 +34,7 @@ describe("HoldingDetailDangerZone", () => {
     expect(text).toContain("Already imported");
     expect(text).toContain("do not come back");
     expect(text).toContain("every import that holds these rows");
-    expect(text).toContain("Import history");
+    expect(text).toContain("Inbox → History");
     expect(text).toContain("by hand");
   });
 

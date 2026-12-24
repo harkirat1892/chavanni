@@ -404,7 +404,7 @@ def _statement_sources(
                     account_label=account_label,
                     explanation=(
                         "A newer statement is due under the staleness limit in Settings. "
-                        "Import it in Inbox & Sync so recent activity is not missing."
+                        "Import it in Inbox → Import so recent activity is not missing."
                     ),
                     detail=detail,
                     link_path=_link("/inbox", pan_id=pan_id, tab="upload"),
@@ -499,8 +499,8 @@ def _feed_facts(
                     subject=label,
                     subject_kind="feed",
                     explanation=(
-                        "The latest sync run for this feed failed. Open Inbox & Sync to read the "
-                        "error and run it again."
+                        "The latest sync run for this feed failed. Open Settings → Sync & Backups "
+                        "to read the error and run it again."
                     ),
                     detail=run_error,
                     link_path=_link("/inbox", pan_id=pan_id, tab="jobs", job=job_name),
@@ -524,7 +524,7 @@ def _feed_facts(
                     subject_kind="feed",
                     explanation=(
                         "The data is missing or older than the limit for this feed. Run the feed "
-                        "sync in Inbox & Sync so prices and returns use current data."
+                        "sync in Settings → Sync & Backups so prices and returns use current data."
                     ),
                     detail=detail,
                     link_path=_link("/inbox", pan_id=pan_id, tab="jobs", job=job_name),

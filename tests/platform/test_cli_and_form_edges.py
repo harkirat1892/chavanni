@@ -351,7 +351,7 @@ def test_removed_holding_reimport_says_already_imported_with_get_back_message(
     out = capsys.readouterr().out
     assert "already imported" in out.lower()
     assert "Remove holding" in out and "every import that holds those rows" in out
-    assert "Import history" in out and "by hand" in out
+    assert "Inbox → History" in out and "by hand" in out
     conn.close()
 
 

@@ -22,7 +22,8 @@ export const InboxStaleBanner: React.FC<{
           <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--cv-warning)]">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
-              {staleChips.length} source{staleChips.length === 1 ? "" : "s"} need attention
+              {staleChips.length}{" "}
+              {staleChips.length === 1 ? "source needs" : "sources need"} attention
             </span>
           </div>
           <ul className="space-y-1.5 text-[12px]">
@@ -42,7 +43,9 @@ export const InboxStaleBanner: React.FC<{
                     <strong className="font-semibold">{chip.label}</strong> ({ageLabel}) —{" "}
                     {isFeed
                       ? "Run feed sync to fetch latest prices."
-                      : "Upload an updated statement below to refresh."}
+                      : subTab === "upload"
+                        ? "Upload an updated statement below to refresh."
+                        : "Upload an updated statement on the Import tab to refresh."}
                   </span>
                   {isFeed ? (
                     <button
@@ -74,7 +77,7 @@ export const InboxStaleBanner: React.FC<{
                         onClick={() => setSubTab("upload")}
                         className="text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
                       >
-                        Go to upload →
+                        Go to Import →
                       </button>
                     )
                   )}

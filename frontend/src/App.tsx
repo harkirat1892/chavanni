@@ -309,6 +309,12 @@ export const App: React.FC = () => {
       /[?&]fmv=1(?:&|$)/.test(u)
     );
   });
+  const [pendingCostEntryOpen, setPendingCostEntryOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return [INITIAL_URL_STATE.hash, window.location.search].some((u) =>
+      /[?&]enter_cost=1(?:&|$)/.test(u)
+    );
+  });
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -790,6 +796,9 @@ export const App: React.FC = () => {
           : null
       );
       setPendingFmvOpen(target === "holdings" && instId !== null && params.get("fmv") === "1");
+      setPendingCostEntryOpen(
+        target === "holdings" && instId !== null && params.get("enter_cost") === "1"
+      );
       setManualPanelOpen(false);
       const bonusCredit = target === "holdings" ? params.get("bonus_credit") : null;
       setBonusCreditOpen(
@@ -801,6 +810,7 @@ export const App: React.FC = () => {
       setSelectedInstrumentId(null);
       setPendingEditEventId(null);
       setPendingFmvOpen(false);
+      setPendingCostEntryOpen(false);
       setManualPanelOpen(false);
       setBonusCreditOpen(null);
     }
@@ -847,9 +857,42 @@ export const App: React.FC = () => {
     }
   }, [setBannerError]);
 
+  const staleChips = useMemo(() => {
+    if (overview) {
+      return overview.freshness_chips.filter((c) => c.stale);
+    }
+    if (!dataHealth) return [];
+    const seenSources = new Set<string>();
+    const chips: components["schemas"]["FreshnessChipDto"][] = [];
+    for (const s of dataHealth.sources ?? []) {
+      if (!s.due || seenSources.has(s.source_kind)) continue;
+      seenSources.add(s.source_kind);
+      chips.push({
+        source_kind: s.source_kind,
+        label: s.source_label,
+        last_date: s.last_import_date ?? null,
+        age_days: s.days_since_import ?? null,
+        stale: true,
+        last_checked_at: null,
+      });
+    }
+    for (const f of dataHealth.feeds ?? []) {
+      if (!f.stale) continue;
+      chips.push({
+        source_kind: f.job_name,
+        label: f.label,
+        last_date: f.data_date ?? null,
+        age_days: f.age_days ?? null,
+        stale: true,
+        last_checked_at: f.last_success_at ?? null,
+      });
+    }
+    return chips;
+  }, [overview, dataHealth]);
+
   const navBadges = useMemo<Partial<Record<NavTab, NavBadge>>>(() => {
     const out: Partial<Record<NavTab, NavBadge>> = {};
-    const staleCount = overview?.freshness_chips.filter((c) => c.stale).length || 0;
+    const staleCount = staleChips.length;
     const inboxTotal = pendingReviewCount + activeAlertCount;
     if (inboxTotal > 0) {
       const labelParts: string[] = [];
@@ -1067,6 +1110,10 @@ export const App: React.FC = () => {
           pendingFmvOpen && holdingDetail.holding.instrument_id === selectedInstrumentId
         }
         onFmvOpenHandled={() => setPendingFmvOpen(false)}
+        openCostEntry={
+          pendingCostEntryOpen && holdingDetail.holding.instrument_id === selectedInstrumentId
+        }
+        onCostEntryOpenHandled={() => setPendingCostEntryOpen(false)}
         onFmvChanged={refreshData}
         pans={pans}
         accounts={meta?.accounts || []}
@@ -1115,6 +1162,7 @@ export const App: React.FC = () => {
           setSelectedInstrumentId(null);
           setPendingEditEventId(null);
           setPendingFmvOpen(false);
+          setPendingCostEntryOpen(false);
           setManualPanelOpen(false);
           setHoldingsNotice(null);
         }
@@ -1419,7 +1467,7 @@ export const App: React.FC = () => {
               pans={pans}
               accounts={meta?.accounts || []}
               scheduledJobs={settingsSummary?.scheduled_jobs || []}
-              staleChips={overview?.freshness_chips.filter((c) => c.stale) || []}
+              staleChips={staleChips}
               activeSubTab={inboxSubTab}
               pendingReviewCount={pendingReviewCount}
               reviewQueueVersion={reviewQueueVersion}
@@ -1734,6 +1782,14 @@ export const App: React.FC = () => {
       themeMode={themeMode}
       holdings={holdings}
       onNavigate={(nextTab, extra) => {
+        if (nextTab === "inbox" && extra?.inboxSubTab) {
+          setInboxSubTab(extra.inboxSubTab);
+          setInboxSubTabExplicit(true);
+          setInboxJob(null);
+        }
+        if (nextTab === "settings" && extra?.settingsSubTab) {
+          setSettingsSubTabRequest(extra.settingsSubTab);
+        }
         setTab(nextTab);
         if (extra?.instrumentId) {
           setManualPanelOpen(false);

@@ -66,22 +66,33 @@ export const OverviewHero: React.FC<{
           {hasException && (
             <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px] text-[var(--cv-accent)]">
               {data.cost_unknown_count > 0 && (
-                <span>
-                  {data.cost_unknown_count} {data.cost_unknown_count === 1 ? "holding" : "holdings"}{" "}
-                  missing cost
-                  {unknownCostValue ? ` — ${unknownCostValue} left out of gain and XIRR` : ""}.
-                </span>
+                <>
+                  <span>
+                    {data.cost_unknown_count}{" "}
+                    {data.cost_unknown_count === 1 ? "holding" : "holdings"} missing cost
+                    {unknownCostValue ? ` — ${unknownCostValue} left out of gain and XIRR` : ""}.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("holdings")}
+                    className="font-semibold underline underline-offset-2 hover:text-[var(--cv-accent-hover)]"
+                  >
+                    Add cost →
+                  </button>
+                </>
               )}
               {data.unpriced_count > 0 && (
-                <span>{data.unpriced_count} without a price.</span>
+                <>
+                  <span>{data.unpriced_count} without a price.</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("health")}
+                    className="font-semibold underline underline-offset-2 hover:text-[var(--cv-accent-hover)]"
+                  >
+                    Check prices →
+                  </button>
+                </>
               )}
-              <button
-                type="button"
-                onClick={() => onNavigate("holdings")}
-                className="font-semibold underline underline-offset-2 hover:text-[var(--cv-accent-hover)]"
-              >
-                Add cost →
-              </button>
             </div>
           )}
 

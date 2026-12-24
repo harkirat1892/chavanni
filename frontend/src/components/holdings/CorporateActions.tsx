@@ -523,10 +523,10 @@ const ActionForm: React.FC<FormProps> = ({
             )}
           </div>
           {form.kind === "MERGER" && (
-            <label className="flex items-start gap-2 text-[11.5px] text-[var(--cv-ink-muted)]">
-              <input type="checkbox" checked readOnly className="mt-0.5" />
-              <span>Paid only in shares. Cash or other consideration is refused.</span>
-            </label>
+            <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+              For share-for-share mergers only (no cash or other consideration). If cash was paid,
+              record a sale and a new purchase instead.
+            </p>
           )}
         </fieldset>
       )}
@@ -801,12 +801,14 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [version, setVersion] = useState(0);
+  const [refreshingAfterSave, setRefreshingAfterSave] = useState(false);
 
   useEffect(() => {
     setFormFor(null);
     setPrefill(null);
     setDeleting(null);
     setHistoryOpen(false);
+    setRefreshingAfterSave(false);
   }, [instrumentId]);
 
   useEffect(() => {
@@ -936,8 +938,13 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
           onSaved={async () => {
             setFormFor(null);
             setPrefill(null);
+            setRefreshingAfterSave(true);
             setVersion((v) => v + 1);
-            await onChanged();
+            try {
+              await onChanged();
+            } finally {
+              setRefreshingAfterSave(false);
+            }
           }}
           onCancel={() => {
             setFormFor(null);
@@ -947,7 +954,15 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
       )}
 
       {actions.length === 0 && formFor === null && (
-        <p className="text-[12px] text-[var(--cv-ink-muted)]">No corporate action is saved for this holding.</p>
+        refreshingAfterSave ? (
+          <p role="status" className="text-[12px] text-[var(--cv-ink-muted)]">
+            Updating corporate actions…
+          </p>
+        ) : (
+          <p className="text-[12px] text-[var(--cv-ink-muted)]">
+            No corporate action is saved for this holding.
+          </p>
+        )
       )}
       <ul className="space-y-2">
         {actions.map((a) => (

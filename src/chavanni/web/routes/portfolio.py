@@ -2283,8 +2283,12 @@ def search_instruments(
             price = cleaned[0][0]
         return str(price)
 
-    like = f"%{q.strip()}%"
-    qn = q.strip().upper()
+    q_clean = q.strip()
+    like = f"%{q_clean}%"
+    qn = q_clean.upper()
+    compact_q = "".join(ch for ch in q_clean if ch.isalnum())
+    compact_like = f"%{compact_q}%" if compact_q else ""
+    tokens = [tok for tok in q_clean.split() if tok]
     # An old ISIN search finds the linked surviving instrument, one row only.
     aliases = isin_map(conn)
     alias_ids = sorted(
@@ -2296,6 +2300,22 @@ def search_instruments(
     )
     alias_sql = ""
     params: list[object] = [like, like, like, like]
+    extra_match_sql = ""
+    if compact_like:
+        extra_match_sql += (
+            " OR REPLACE(REPLACE(COALESCE(i.name, ''), ' ', ''), '-', '') LIKE ?"
+            " OR REPLACE(REPLACE(COALESCE(i.ticker, ''), ' ', ''), '-', '') LIKE ?"
+        )
+        params.extend([compact_like, compact_like])
+    if len(tokens) > 1:
+        token_clauses = []
+        for tok in tokens:
+            tlike = f"%{tok}%"
+            token_clauses.append(
+                "(i.name LIKE ? OR i.ticker LIKE ? OR i.isin LIKE ? OR i.amfi_code LIKE ?)"
+            )
+            params.extend([tlike, tlike, tlike, tlike])
+        extra_match_sql += " OR (" + " AND ".join(token_clauses) + ")"
     if alias_ids:
         alias_sql = " OR i.id IN (" + ",".join("?" for _ in alias_ids) + ")"
         params.extend(alias_ids)
@@ -2328,6 +2348,7 @@ def search_instruments(
           )
           AND (
               ? = '%%' OR i.name LIKE ? OR i.isin LIKE ? OR i.ticker LIKE ? OR i.amfi_code LIKE ?
+              {extra_match_sql}
               {alias_sql}
           )
           {kind_sql}

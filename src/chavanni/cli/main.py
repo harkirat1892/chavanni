@@ -1372,7 +1372,7 @@ def _run_command(
                 print(
                     "This file is already imported. Importing it again does not bring back rows "
                     "removed with Remove holding; to bring them back, undo every import that "
-                    "holds those rows in Inbox → Import history and import the files again, or "
+                    "holds those rows in Inbox → History and import the files again, or "
                     "enter the transactions by hand. A holding entered by hand has no import to undo."
                 )
             for g in prev.depository_groups:

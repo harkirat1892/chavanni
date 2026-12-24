@@ -749,7 +749,7 @@ def _eval_holding_concentration(
                     body=(
                         f"Portfolio weights for {scope_label} cannot be calculated because "
                         f"{len(incomplete)} holding(s) ({names}{more}) have no current price or "
-                        "an incomplete balance. Sync prices or complete valuations in Data Health."
+                        "an incomplete balance. Sync prices or complete valuations in Quality."
                     ),
                     link="/health",
                     figure_unknown=True,

@@ -682,8 +682,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "Price not from today",
         "Price is from an earlier date. Enter a newer buy, sale or stated value.",
         ESTIMATED,
-        None,
-        None,
+        "/holdings",
+        "Update value",
     ),
     FD_BALANCE_ESTIMATED: ReasonSpec(
         FD_BALANCE_ESTIMATED,
@@ -1891,13 +1891,21 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
     elif ev.event_type in ACQUISITION_EVENTS:
         facts = event_facts_with_replay(ledger, ev, replay)
         if not facts.cost_known:
-            reasons.append(make_reason(COST_UNKNOWN, value=None, detail=facts.note))
+            reasons.append(
+                make_reason(
+                    COST_UNKNOWN,
+                    value=None,
+                    detail=facts.note,
+                    link_path=f"/holdings?instrument={ev.instrument_id}&enter_cost=1",
+                )
+            )
         if not facts.acquired_known:
             reasons.append(
                 make_reason(
                     PURCHASE_DATE_UNKNOWN,
                     value=ev.amount + ev.fees if facts.cost_known and ev.amount > _ZERO else None,
                     detail=facts.note,
+                    link_path=f"/holdings?instrument={ev.instrument_id}&enter_cost=1",
                 )
             )
     elif is_market_sale(ev.event_type, detail):
@@ -2039,7 +2047,13 @@ def lot_quality(
         reasons.append(make_reason(PRICE_MISSING))
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
-            reasons.append(make_reason(CUSTOM_PRICE_OLD, value=value))
+            reasons.append(
+                make_reason(
+                    CUSTOM_PRICE_OLD,
+                    value=value,
+                    link_path=f"/holdings?instrument={lot.instrument_id}",
+                )
+            )
         elif (
             price_date is not None
             and kind is not None
@@ -2050,9 +2064,23 @@ def lot_quality(
         if sgb_price_estimated_for(ledger, lot.instrument_id, price_source):
             reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=value))
     if not lot.cost_known:
-        reasons.append(make_reason(COST_UNKNOWN, value=value, detail=detail))
+        reasons.append(
+            make_reason(
+                COST_UNKNOWN,
+                value=value,
+                detail=detail,
+                link_path=f"/holdings?instrument={lot.instrument_id}&enter_cost=1",
+            )
+        )
     if not lot.acquired_known:
-        reasons.append(make_reason(PURCHASE_DATE_UNKNOWN, value=value, detail=detail))
+        reasons.append(
+            make_reason(
+                PURCHASE_DATE_UNKNOWN,
+                value=value,
+                detail=detail,
+                link_path=f"/holdings?instrument={lot.instrument_id}&enter_cost=1",
+            )
+        )
     if lot.acquired_known and fmv_2018_missing(
         ledger,
         lot.instrument_id,
@@ -2247,11 +2275,17 @@ def event_reason_breakdowns(
             )
         if COST_UNKNOWN in code_set and cost_ids.get(inst_id):
             item[COST_UNKNOWN] = make_reason(
-                COST_UNKNOWN, count=len(cost_ids[inst_id]), value=None
+                COST_UNKNOWN,
+                count=len(cost_ids[inst_id]),
+                value=None,
+                link_path=f"/holdings?instrument={inst_id}&enter_cost=1",
             )
         if PURCHASE_DATE_UNKNOWN in code_set and date_ids.get(inst_id):
             item[PURCHASE_DATE_UNKNOWN] = make_reason(
-                PURCHASE_DATE_UNKNOWN, count=len(date_ids[inst_id]), value=None
+                PURCHASE_DATE_UNKNOWN,
+                count=len(date_ids[inst_id]),
+                value=None,
+                link_path=f"/holdings?instrument={inst_id}&enter_cost=1",
             )
         out[inst_id] = item
     ledger.memo[key] = out
@@ -2399,6 +2433,7 @@ def holding_quality(
                     count=len(cost_lots) + len(cost_due),
                     value=units * unit_price if unit_price is not None else None,
                     detail=next(iter(details)) if len(details) == 1 else None,
+                    link_path=f"/holdings?instrument={h.instrument_id}&enter_cost=1",
                 )
             )
         date_lots = [lot for lot in lots if not lot.acquired_known]
@@ -2411,6 +2446,7 @@ def holding_quality(
                     count=len(date_lots),
                     value=units * unit_price if unit_price is not None else None,
                     detail=next(iter(details)) if len(details) == 1 else None,
+                    link_path=f"/holdings?instrument={h.instrument_id}&enter_cost=1",
                 )
             )
         fmv_lots = [
@@ -2523,10 +2559,26 @@ def holding_quality(
                 if kind in ("epf", "ppf")
                 else COST_UNKNOWN
             )
-            reasons.append(make_reason(cost_code, value=cost_value, detail=h.quality_note))
+            reasons.append(
+                make_reason(
+                    cost_code,
+                    value=cost_value,
+                    detail=h.quality_note,
+                    link_path=(
+                        f"/holdings?instrument={h.instrument_id}&enter_cost=1"
+                        if cost_code == COST_UNKNOWN
+                        else None
+                    ),
+                )
+            )
         if not h.acquired_known:
             reasons.append(
-                make_reason(PURCHASE_DATE_UNKNOWN, value=market_value, detail=h.quality_note)
+                make_reason(
+                    PURCHASE_DATE_UNKNOWN,
+                    value=market_value,
+                    detail=h.quality_note,
+                    link_path=f"/holdings?instrument={h.instrument_id}&enter_cost=1",
+                )
             )
         if classification_guessed or _is_guessed(h):
             reasons.append(make_reason(CLASSIFICATION_GUESSED, value=market_value))
@@ -2582,7 +2634,13 @@ def holding_quality(
         reasons.append(make_reason(PRICE_MISSING))
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
-            reasons.append(make_reason(CUSTOM_PRICE_OLD, value=market_value))
+            reasons.append(
+                make_reason(
+                    CUSTOM_PRICE_OLD,
+                    value=market_value,
+                    link_path=f"/holdings?instrument={h.instrument_id}",
+                )
+            )
         elif kind == FIXED_DEPOSIT_KIND:
             from chavanni.core.ledger.fixed_deposits import fd_balance_estimate_reason
 
@@ -2653,6 +2711,7 @@ def holding_quality(
                     code,
                     value=market_value if code == COST_UNKNOWN else None,
                     detail=_unquoted(reasons, getattr(h, "quality_note", None)),
+                    link_path=f"/holdings?instrument={h.instrument_id}&enter_cost=1",
                 )
             )
         elif code in _REASON_SPECS:
