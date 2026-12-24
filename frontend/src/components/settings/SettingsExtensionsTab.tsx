@@ -163,6 +163,7 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
   const [previewData, setPreviewData] = useState<PluginPreviewResponse | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewErr, setPreviewErr] = useState<string | null>(null);
+  const [confirmRemovePluginId, setConfirmRemovePluginId] = useState<string | null>(null);
 
   const modalRef = useRef<HTMLDivElement | null>(null);
   const modalCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -415,6 +416,7 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
         { method: "DELETE" }
       );
       setPlugins((prev) => prev.filter((p) => p.id !== plugin.id));
+      setConfirmRemovePluginId((prev) => (prev === plugin.id ? null : prev));
       setStatusMsg(`Removed "${plugin.name}".`);
       await onRefresh?.();
     } catch (err) {
@@ -653,17 +655,39 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
                       )}
                     </button>
 
-                    {plugin.source === "unverified" && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleRemovePlugin(plugin)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-error)]/40 text-[12px] font-semibold text-[var(--cv-error)] hover:bg-[var(--cv-error-soft)] disabled:opacity-50 ml-auto"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Remove</span>
-                      </button>
-                    )}
+                    {plugin.source === "unverified" &&
+                      (confirmRemovePluginId === plugin.id ? (
+                        <span className="inline-flex items-center gap-1.5 ml-auto">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleRemovePlugin(plugin)}
+                            aria-label={`Confirm remove ${plugin.name}`}
+                            className="px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error)] text-[var(--cv-error-ink)] text-[12px] font-semibold disabled:opacity-50"
+                          >
+                            {isBusy ? "Removing…" : "Confirm remove"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmRemovePluginId(null)}
+                            className="px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] font-semibold text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmRemovePluginId(plugin.id)}
+                          aria-label={`Remove ${plugin.name}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-error)]/40 text-[12px] font-semibold text-[var(--cv-error)] hover:bg-[var(--cv-error-soft)] disabled:opacity-50 ml-auto"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      ))}
                   </div>
 
                   {settingsOpen && plugin.settings_schema.length > 0 && (

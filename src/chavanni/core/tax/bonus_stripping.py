@@ -92,7 +92,10 @@ BONUS_PREFILL_MAX_RATIO_PART = 10
 
 
 def _money(value: Decimal) -> str:
-    return f"{value:,.2f}"
+    from chavanni.core.tax.rules import format_inr
+
+    formatted = format_inr(value, decimals=2)
+    return formatted.replace("₹", "", 1)
 
 
 def _plain(value: Decimal) -> str:

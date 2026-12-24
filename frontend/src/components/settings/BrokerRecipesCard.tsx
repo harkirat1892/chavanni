@@ -27,6 +27,7 @@ export const BrokerRecipesCard: React.FC<{ onMessage?: (message: string) => void
   const [items, setItems] = useState<BrokerRecipeDto[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -85,6 +86,7 @@ export const BrokerRecipesCard: React.FC<{ onMessage?: (message: string) => void
         method: "DELETE",
       });
       setItems((prev) => prev.filter((r) => r.id !== recipe.id));
+      setConfirmRemoveId((prev) => (prev === recipe.id ? null : prev));
       onMessage?.(`Removed recipe ${recipe.name}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not remove broker recipe");
@@ -225,16 +227,38 @@ export const BrokerRecipesCard: React.FC<{ onMessage?: (message: string) => void
                   </td>
                   <td>
                     {recipe.source === "user" ? (
-                      <button
-                        type="button"
-                        disabled={busyIds.has(recipe.id)}
-                        onClick={() => void removeRecipe(recipe)}
-                        aria-label={`Remove ${recipe.name}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-error)] disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3 h-3" aria-hidden="true" />
-                        <span>{busyIds.has(recipe.id) ? "Removing…" : "Remove"}</span>
-                      </button>
+                      confirmRemoveId === recipe.id ? (
+                        <span className="inline-flex items-center gap-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            disabled={busyIds.has(recipe.id)}
+                            onClick={() => void removeRecipe(recipe)}
+                            aria-label={`Confirm remove ${recipe.name}`}
+                            className="px-2 py-1 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error)] text-[var(--cv-error-ink)] text-[11.5px] font-semibold disabled:opacity-50"
+                          >
+                            {busyIds.has(recipe.id) ? "Removing…" : "Confirm remove"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyIds.has(recipe.id)}
+                            onClick={() => setConfirmRemoveId(null)}
+                            className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[11.5px] font-semibold text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyIds.has(recipe.id)}
+                          onClick={() => setConfirmRemoveId(recipe.id)}
+                          aria-label={`Remove ${recipe.name}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-error)] disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          <span>{busyIds.has(recipe.id) ? "Removing…" : "Remove"}</span>
+                        </button>
+                      )
                     ) : (
                       <span className="text-[11px] text-[var(--cv-ink-muted)]">Bundled</span>
                     )}

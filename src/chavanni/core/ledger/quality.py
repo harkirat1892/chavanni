@@ -262,7 +262,9 @@ def statement_balance_note(statement_units: Decimal, explained: Decimal) -> str 
 
 
 def _inr_text(value: Decimal) -> str:
-    text = f"{abs(value):,.2f}"
+    from chavanni.core.tax.rules import format_inr
+
+    text = format_inr(abs(value), decimals=2).lstrip("₹")
     return text[:-3] if text.endswith(".00") else text
 
 
@@ -1224,13 +1226,22 @@ def _label_for(state: str, reasons: Collection[QualityReason]) -> str:
         return "Cost & date unknown"
     if len(codes) == 1:
         return _REASON_SPECS[next(iter(codes))].label
+    # When one dominant reason drives the worst state (e.g. PRICE_MISSING alongside an
+    # estimated/unverified note on an SGB), surface that specific label instead of generic "Unknown".
+    worst_codes = {r.code for r in reasons if _REASON_SPECS[r.code].state == state}
+    if worst_codes == {COST_UNKNOWN, PURCHASE_DATE_UNKNOWN}:
+        return "Cost & date unknown"
+    if len(worst_codes) == 1:
+        return _REASON_SPECS[next(iter(worst_codes))].label
     return STATE_LABELS[state]
 
 
 def _fmt_value(value: Decimal | None) -> str:
     if value is None:
         return "affected value not known"
-    return f"affected value ₹{value:,.2f}"
+    from chavanni.core.tax.rules import format_inr
+
+    return f"affected value {format_inr(value, decimals=2)}"
 
 
 def _reason_sentence(r: QualityReason) -> str:

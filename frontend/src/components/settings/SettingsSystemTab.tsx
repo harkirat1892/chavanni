@@ -10,6 +10,7 @@ import { SavedColumnMappingsCard } from "./SavedColumnMappingsCard";
 import { FullBackupCard } from "./FullBackupCard";
 import { SecondBackupCard } from "./SecondBackupCard";
 import { CRON_PRESETS } from "../../lib/cron";
+import { formatInstrumentKind } from "../../lib/format";
 import { formatDayMonth, formatIst, formatIstDate } from "../../lib/istDate";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
@@ -79,10 +80,20 @@ export const SettingsSystemTab: React.FC<{
                   <span>Scheduled Sync &amp; Backup Jobs (IST)</span>
                 </h2>
                 <p className="text-[12px] text-[var(--cv-ink-muted)] mt-0.5">
-                  Toggle automated jobs or customize their 5-field cron schedules (Asia/Kolkata).
-                  Changes apply live to <span className="font-mono-code">chavanni scheduler</span>{" "}
-                  (Docker or systemd) with no restart. A run missed while it was stopped is made up
-                  once when it starts again.
+                  Toggle automated jobs or customize their 5-field cron schedules (Asia/Kolkata).{" "}
+                  {launchMode === "start" ? (
+                    <>
+                      Changes apply live to the background scheduler with no restart. A run missed
+                      while the app was closed is made up once when it starts again.
+                    </>
+                  ) : (
+                    <>
+                      Changes apply live to{" "}
+                      <span className="font-mono-code">chavanni scheduler</span> (Docker or systemd)
+                      with no restart. A run missed while it was stopped is made up once when it
+                      starts again.
+                    </>
+                  )}
                   {sampleMode && (
                     <span className="block mt-1 text-[var(--cv-ink)]">
                       Feeds and scheduled jobs do not run with sample data; only the backup job is
@@ -548,7 +559,7 @@ export const SettingsSystemTab: React.FC<{
                         <td className="font-mono-code text-[12px]">
                           {inst.isin || inst.ticker || inst.amfi_code || "—"}
                         </td>
-                        <td>{inst.kind}</td>
+                        <td>{formatInstrumentKind(inst.kind)}</td>
                         <td className="font-mono-code text-[12px]">
                           {inst.ignored_at ? formatIstDate(inst.ignored_at) : "—"}
                         </td>

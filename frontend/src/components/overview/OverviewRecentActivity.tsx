@@ -1,6 +1,7 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { Money } from "../money/Money";
+import { formatEventType, formatIndianUnits } from "../../lib/format";
 import { hidesEventUnitsAndPrice, showsEventAmount } from "../../lib/holdingsPanel";
 import { eventTypePillClass, type OverviewNavigate } from "../../lib/overview";
 
@@ -50,7 +51,7 @@ export const OverviewRecentActivity: React.FC<{
                             ev.event_type
                           )}`}
                         >
-                          {ev.event_type}
+                          {formatEventType(ev.event_type)}
                         </span>
                       </td>
                       <td className="font-semibold max-w-[240px] truncate">{ev.instrument_name}</td>
@@ -60,7 +61,9 @@ export const OverviewRecentActivity: React.FC<{
                       <td className="num">
                         <span className="inline-flex flex-col items-end">
                           <span>
-                            {hidesEventUnitsAndPrice(ev) ? "—" : Number(ev.quantity).toFixed(3)}
+                            {hidesEventUnitsAndPrice(ev)
+                              ? "—"
+                              : formatIndianUnits(ev.quantity, { minDecimals: 3, maxDecimals: 3 })}
                           </span>
                           {ev.statement_note && (
                             <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">

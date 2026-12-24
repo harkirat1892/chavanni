@@ -5,6 +5,7 @@ import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import { unmatchedSectionTitle } from "../../lib/unmatched";
 import { accountNameWithOwner } from "../../lib/pan";
+import { formatEventType } from "../../lib/format";
 import { Fmv2018Panel } from "./Fmv2018Panel";
 import { SgbDetailsPanel } from "./SgbDetailsPanel";
 import { TaxClassPanel } from "./TaxClassPanel";
@@ -233,7 +234,7 @@ export const HoldingDetailSummary: React.FC<{
                     {Number(sale.units).toLocaleString("en-IN", {
                       maximumFractionDigits: 4,
                     })}{" "}
-                    units ({sale.event_type}) · {accountNameWithOwner(sale.account_label, ownerByAccount.get(sale.account_id))}
+                    units ({formatEventType(sale.event_type)}) · {accountNameWithOwner(sale.account_label, ownerByAccount.get(sale.account_id))}
                     <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">
                       {sale.cause}
                     </span>

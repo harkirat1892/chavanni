@@ -1501,3 +1501,32 @@ const { chromium } = require('@playwright/test');
             assert header in all_text, header
     finally:
         world.conn.close()
+
+
+def test_summary_html_formats_rupees_humanizes_codes_and_avoids_forced_page_breaks(
+    tmp_path: Path,
+) -> None:
+    from chavanni.core.ledger.engine import replay_lots
+    from tests.support.corporate_action_world import PAN_A as WORLD_PAN
+    from tests.support.corporate_action_world import World
+
+    world = World(tmp_path)
+    try:
+        inst = world.instrument(kind="equity", name="Readable Pack Corp", isin="INE000A01099")
+        world.buy(world.acc_a, inst, "2024-05-01", "1000", "500000")
+        world.sell(world.acc_a, inst, "2025-06-01", "1000", "627150")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2025-26", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2025-26", pan=WORLD_PAN, replay=rep)
+        zf = _open_zip(build_tax_pack(ledger=ledger, gains=gains, income=income).zip_bytes)
+    finally:
+        world.conn.close()
+    summary = zf.read("summary.html").decode("utf-8")
+    # Indian rupee symbol and lakh comma grouping appear in printed summary.
+    assert "₹6,27,150.00" in summary
+    assert "₹5,00,000.00" in summary
+    # Raw internal slugs and forced per-section page breaks do not appear.
+    assert "mf_folio" not in summary
+    assert "loss_set_off_order" not in summary
+    assert "break-before: page" not in summary

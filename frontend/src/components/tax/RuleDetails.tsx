@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import React from "react";
 import type { components } from "../../api/schema";
+import { formatTaxRuleRef } from "../../lib/format";
 import { qualityExplanation } from "../../lib/quality";
 import { costSourceLabel, evidencePillClass, evidenceLabel, lowerOrUpper } from "../../lib/tax";
 
@@ -125,7 +126,7 @@ export const RuleDetails: React.FC<{
                   rel="noreferrer"
                   className="text-[10.5px] text-[var(--cv-accent)] underline break-all"
                 >
-                  {rule.anchor}
+                  {formatTaxRuleRef(rule.anchor)}
                 </a>
               </li>
             ))}

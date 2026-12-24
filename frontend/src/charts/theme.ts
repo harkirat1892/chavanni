@@ -26,7 +26,7 @@ export function readChartTokens(): ChartTokens {
   const gain = get("--cv-gain", "#1f5d43");
   const warning = get("--cv-warning", "#8a590a");
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-  const palette = [1, 2, 3, 4, 5, 6].map((n) =>
+  const palette = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) =>
     get(`--cv-chart-${n}`, isDark ? "#ece6d8" : "#1b2748")
   );
 

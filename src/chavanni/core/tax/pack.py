@@ -65,6 +65,7 @@ from chavanni.core.tax.gains import (
 from chavanni.core.tax.rules import (
     RULE_VERSION,
     RULES_DISCLAIMER,
+    format_inr,
     fy_tax_labels,
     grandfathering_applies,
     rule_evidence_for,
@@ -171,7 +172,7 @@ class TaxPackMissing:
         if self.units is not None:
             bits.append(f"{self.units:.4f} units")
         if self.amount is not None:
-            bits.append(f"₹{self.amount:.2f}")
+            bits.append(format_inr(to_paisa(self.amount), decimals=2))
         return " — ".join(bits) + f": {self.what_to_enter}"
 
 
@@ -1668,8 +1669,163 @@ def _build_tax_totals_csv(
     )
 
 
+_ACCOUNT_KIND_LABELS = {
+    "demat": "Demat",
+    "mf_folio": "Mutual fund folio",
+    "broker": "Broker",
+    "fixed_income": "Fixed deposit / savings",
+    "nps": "NPS",
+    "epf": "EPF",
+    "ppf": "PPF",
+    "rsu_espp": "RSU / ESPP",
+    "other": "Other",
+}
+
+_INSTRUMENT_KIND_LABELS = {
+    "equity": "Equity",
+    "etf": "ETF",
+    "mutual_fund": "Mutual fund",
+    "sgb": "Sovereign Gold Bond",
+    "epf": "EPF",
+    "ppf": "PPF",
+    "fd": "Fixed deposit",
+    "nps": "NPS",
+    "custom": "Custom asset",
+    "bond": "Bond",
+    "rsu": "RSU",
+    "espp": "ESPP",
+}
+
+_EVENT_TYPE_LABELS = {
+    "DIVIDEND": "Dividend",
+    "DIVIDEND_REINVEST": "Dividend reinvestment",
+    "INTEREST": "Interest",
+    "BUY": "Buy",
+    "SELL": "Sell",
+    "OPENING_LOT": "Opening balance",
+}
+
+_EVIDENCE_LABELS = {
+    "verified": "Verified",
+    "supported": "Based on secondary sources",
+    "unverified": "Not verified",
+}
+
+_UPPER_TOKENS = frozenset({
+    "stcg",
+    "ltcg",
+    "sgb",
+    "epf",
+    "ppf",
+    "nps",
+    "fd",
+    "etf",
+    "mf",
+    "fmv",
+    "stt",
+    "itr",
+    "pan",
+    "rsu",
+    "espp",
+    "111a",
+    "112a",
+    "50aa",
+    "115bbda",
+})
+
+
+def _humanize_slug(value: str | None) -> str:
+    if not value:
+        return ""
+    words = value.replace("-", "_").split("_")
+    out: list[str] = []
+    for idx, word in enumerate(words):
+        if not word:
+            continue
+        low = word.lower()
+        if low in _UPPER_TOKENS:
+            out.append(word.upper())
+        elif idx == 0:
+            out.append(low.capitalize())
+        else:
+            out.append(low)
+    return " ".join(out)
+
+
+def _html_account_kind(kind: str | None) -> str:
+    if not kind:
+        return ""
+    return _ACCOUNT_KIND_LABELS.get(kind, _humanize_slug(kind))
+
+
+def _html_instrument_kind(kind: str | None) -> str:
+    if not kind:
+        return ""
+    return _INSTRUMENT_KIND_LABELS.get(kind, _humanize_slug(kind))
+
+
+def _html_event_type(event_type: str | None) -> str:
+    if not event_type:
+        return ""
+    return _EVENT_TYPE_LABELS.get(event_type, _humanize_slug(event_type))
+
+
+def _html_evidence(evidence: str | None) -> str:
+    if not evidence:
+        return ""
+    return _EVIDENCE_LABELS.get(evidence, _humanize_slug(evidence))
+
+
+def _html_rule_reference(anchor: str | None) -> str:
+    if not anchor:
+        return ""
+    _, sep, fragment = anchor.partition("#")
+    if sep and fragment:
+        return f"Tax rules: {_humanize_slug(fragment)}"
+    return "Tax rules"
+
+
 def _html_money(value: Decimal | None) -> str:
-    return _money(value)
+    if value is None:
+        return "—"
+    return format_inr(to_paisa(value), decimals=2)
+
+
+def _html_units(value: Decimal | None) -> str:
+    if value is None:
+        return "—"
+    sign = "−" if value < 0 else ""
+    text = f"{abs(value):.4f}"
+    whole, frac = text.split(".")
+    if len(whole) <= 3:
+        grouped = whole
+    else:
+        last_three = whole[-3:]
+        rest = whole[:-3]
+        parts: list[str] = []
+        while len(rest) > 2:
+            parts.insert(0, rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            parts.insert(0, rest)
+        grouped = ",".join([*parts, last_three])
+    return f"{sign}{grouped}.{frac}"
+
+
+def _html_fmv_text(
+    value: Decimal | None,
+    acq_date: date | None,
+    split_date: date | None,
+    *,
+    complete: bool,
+) -> str:
+    if value is not None:
+        return _html_money(value)
+    if complete and acq_date is not None and not grandfathering_applies(acq_date, split_date):
+        return "Not applicable"
+    if complete and acq_date is not None and grandfathering_applies(acq_date, split_date):
+        return "—"
+    return "—" if not complete else "Not applicable"
 
 
 def _html_esc(value: object) -> str:
@@ -1713,14 +1869,16 @@ def _html_unverified_rules(rule_ids: Iterable[str], fy: str) -> str:
     items = []
     for rule in entries:
         section = rule.get("section_label") or ""
+        title = _humanize_slug(str(rule["id"]))
+        ref = _html_rule_reference(str(rule.get("anchor") or ""))
         items.append(
             "<li>"
-            f"<strong>{_html_esc(rule['id'])}</strong> "
+            f"<strong>{_html_esc(title)}</strong> "
             f"<span class=\"pill\">{_html_esc(rule['evidence_label'])}</span>"
             + (f" <span class=\"muted\">{_html_esc(section)}</span>" if section else "")
             + f"<br>{_html_esc(rule['sentence'])}"
-            + f"<br><span class=\"muted\">{_html_esc(rule.get('anchor') or '')}</span>"
-            "</li>"
+            + (f"<br><span class=\"muted\">{_html_esc(ref)}</span>" if ref else "")
+            + "</li>"
         )
     return "<ul>" + "".join(items) + "</ul>"
 
@@ -1737,9 +1895,9 @@ def _html_missing_list(missing: tuple[TaxPackMissing, ...]) -> str:
                 f"{_html_esc(m.sell_date.isoformat())}"
             )
         if m.units is not None:
-            bits.append(f"{_html_esc(_units(m.units))} units")
+            bits.append(f"{_html_esc(_html_units(m.units))} units")
         if m.amount is not None:
-            bits.append(f"₹{_html_esc(_money(m.amount))}")
+            bits.append(_html_esc(_html_money(m.amount)))
         detail = f" <span class=\"muted\">({_html_esc(m.detail)})</span>" if m.detail else ""
         items.append(
             "<li>"
@@ -1792,7 +1950,7 @@ def _summary_html(
         return [
             [
                 r["account_label"],
-                r["account_kind"],
+                _html_account_kind(str(r["account_kind"] or "")),
                 r["source_label"],
                 _date(r["coverage_start"]),  # type: ignore[arg-type]
                 _date(r["coverage_end"]),  # type: ignore[arg-type]
@@ -1869,10 +2027,10 @@ def _summary_html(
             t.section_label,
             t.rate_label,
             t.rows_count,
-            _money(t.sale_consideration),
-            _money(t.cost_of_acquisition),
-            _money(t.transfer_expenses),
-            _money(t.gain),
+            _html_money(t.sale_consideration),
+            _html_money(t.cost_of_acquisition),
+            _html_money(t.transfer_expenses),
+            _html_money(t.gain),
         ]
         for t in section_totals
     ]
@@ -1880,20 +2038,16 @@ def _summary_html(
         [
             r.sell_date.isoformat(),
             r.instrument_name,
-            _units(r.units),
-            _money(r.cost_of_acquisition),
-            _money(r.sale_consideration),
-            _money(r.transfer_expenses),
-            _money(r.gain),
+            _html_units(r.units),
+            _html_money(r.cost_of_acquisition),
+            _html_money(r.sale_consideration),
+            _html_money(r.transfer_expenses),
+            _html_money(r.gain),
             r.section_label or r.section,
             r.term,
             _rate_text(r.tax_rate_pct, complete=True, section=r.section),
-            _fmv_text(r.fmv_2018_total, r.acq_date, r.split_date, complete=True),
-            {
-                "verified": "Verified",
-                "supported": "Based on secondary sources",
-                "unverified": "Not verified",
-            }.get(r.rule_evidence or "", r.rule_evidence or ""),
+            _html_fmv_text(r.fmv_2018_total, r.acq_date, r.split_date, complete=True),
+            _html_evidence(r.rule_evidence),
         ]
         for r in gains.rows
     ]
@@ -1965,9 +2119,9 @@ def _summary_html(
             r.sell_date.isoformat(),
             r.instrument_name,
             r.isin or "",
-            _units(r.units),
-            _money(r.gain),
-            r.rule_evidence or "",
+            _html_units(r.units),
+            _html_money(r.gain),
+            _html_evidence(r.rule_evidence),
             r.rule_note or "",
         ]
         for r in gains.rows
@@ -1977,7 +2131,7 @@ def _summary_html(
         [
             r.sell_date.isoformat(),
             r.instrument_name,
-            _units(r.units),
+            _html_units(r.units),
             _status_label_for_row(r),
             _what_to_enter_for_row(r),
         ]
@@ -2016,11 +2170,11 @@ def _summary_html(
         [
             r.sell_date.isoformat(),
             r.instrument_name,
-            _units(r.units),
-            _money(r.buy_amount),
-            _money(r.sale_amount),
-            _money(r.gain),
-            r.rule_evidence or "",
+            _html_units(r.units),
+            _html_money(r.buy_amount),
+            _html_money(r.sale_amount),
+            _html_money(r.gain),
+            _html_evidence(r.rule_evidence),
         ]
         for r in gains.speculative_rows
     ]
@@ -2028,7 +2182,7 @@ def _summary_html(
     sections.append(
         section(
             "Same-day trades",
-            f"<p>Net same-day speculative gain: {esc(_money(gains.speculative_gain))}. "
+            f"<p>Net same-day speculative gain: {esc(_html_money(gains.speculative_gain))}. "
             f"Matches: {gains.speculative_rows_count}. {esc(SPECULATIVE_NOTE)}</p>"
             + _html_table(
                 ["Date", "Instrument", "Units", "Buy amount", "Sale amount", "Gain", "Evidence"],
@@ -2045,9 +2199,9 @@ def _summary_html(
             q.label,
             q.start_date.isoformat(),
             q.end_date.isoformat(),
-            _money(q.taxable_dividend),
-            _money(q.exempt_dividend),
-            _money(q.total_dividend),
+            _html_money(q.taxable_dividend),
+            _html_money(q.exempt_dividend),
+            _html_money(q.total_dividend),
         ]
         for q in income.dividend_quarters
     ]
@@ -2071,9 +2225,9 @@ def _summary_html(
         section(
             "Dividends by period",
             f"<p class=\"note\">{esc(income.dividend_quarter_basis)}</p>"
-            f"<p>Total dividends: taxable {esc(_money(income.taxable_dividend))}, "
-            f"exempt {esc(_money(income.exempt_dividend))}, "
-            f"total {esc(_money(income.total_dividend))}.</p>"
+            f"<p>Total dividends: taxable {esc(_html_money(income.taxable_dividend))}, "
+            f"exempt {esc(_html_money(income.exempt_dividend))}, "
+            f"total {esc(_html_money(income.total_dividend))}.</p>"
             + _html_table(
                 ["Period", "From", "To", "Taxable", "Exempt", "Total"],
                 period_rows,
@@ -2088,13 +2242,13 @@ def _summary_html(
         [
             e.trade_date.isoformat(),
             e.instrument_name,
-            e.kind,
-            e.event_type,
-            _money(e.amount),
-            _money(e.taxable_amount),
-            _money(e.exempt_amount),
-            e.tax_bucket,
-            e.rule_status or "",
+            _html_instrument_kind(e.kind),
+            _html_event_type(e.event_type),
+            _html_money(e.amount),
+            _html_money(e.taxable_amount),
+            _html_money(e.exempt_amount),
+            _humanize_slug(e.tax_bucket),
+            _humanize_slug(e.rule_status),
         ]
         for e in income.events
     ]
@@ -2104,8 +2258,8 @@ def _summary_html(
     sections.append(
         section(
             "Dividends, SGB coupons and other income",
-            f"<p>Total income: {esc(_money(income.total_income))}. "
-            f"Unknown interest left out: {esc(_money(income.unknown_interest))}.</p>"
+            f"<p>Total income: {esc(_html_money(income.total_income))}. "
+            f"Unknown interest left out: {esc(_html_money(income.unknown_interest))}.</p>"
             + _html_table(
                 ["Date", "Instrument", "Kind", "Type", "Amount", "Taxable", "Exempt", "Classification", "Rule status"],
                 income_rows,
@@ -2120,11 +2274,11 @@ def _summary_html(
         [
             e.trade_date.isoformat(),
             e.instrument_name,
-            e.kind,
-            _money(e.amount),
-            _money(e.taxable_amount),
-            _money(e.exempt_amount),
-            e.rule_status or "",
+            _html_instrument_kind(e.kind),
+            _html_money(e.amount),
+            _html_money(e.taxable_amount),
+            _html_money(e.exempt_amount),
+            _humanize_slug(e.rule_status),
         ]
         for e in income.events
         if e.event_type == "INTEREST"
@@ -2140,10 +2294,10 @@ def _summary_html(
     sections.append(
         section(
             "Interest",
-            f"<p>Gross interest {esc(_money(income.gross_interest))}; "
-            f"taxable {esc(_money(income.taxable_interest))}; "
-            f"exempt {esc(_money(income.exempt_interest))}; "
-            f"unknown {esc(_money(income.unknown_interest))}.</p>"
+            f"<p>Gross interest {esc(_html_money(income.gross_interest))}; "
+            f"taxable {esc(_html_money(income.taxable_interest))}; "
+            f"exempt {esc(_html_money(income.exempt_interest))}; "
+            f"unknown {esc(_html_money(income.unknown_interest))}.</p>"
             + _html_table(
                 ["Date", "Instrument", "Kind", "Amount", "Taxable", "Exempt", "Rule status"],
                 interest_rows,
@@ -2159,9 +2313,9 @@ def _summary_html(
             e.trade_date.isoformat(),
             e.instrument_name,
             e.isin or "",
-            _money(e.amount),
-            _money(e.taxable_amount),
-            e.rule_status or "",
+            _html_money(e.amount),
+            _html_money(e.taxable_amount),
+            _humanize_slug(e.rule_status),
         ]
         for e in income.events
         if e.event_type == "INTEREST" and e.kind == "sgb"
@@ -2177,7 +2331,7 @@ def _summary_html(
     sections.append(
         section(
             "SGB coupons",
-            f"<p>Total SGB coupon interest: {esc(_money(income.sgb_interest))}. SGB interest is taxable.</p>"
+            f"<p>Total SGB coupon interest: {esc(_html_money(income.sgb_interest))}. SGB interest is taxable.</p>"
             + _html_table(
                 ["Date", "Instrument", "ISIN", "Amount", "Taxable", "Rule status"],
                 sgb_rows,
@@ -2192,12 +2346,12 @@ def _summary_html(
         [
             e.trade_date.isoformat(),
             e.instrument_name,
-            _money(e.amount),
-            _money(e.taxable_amount),
-            _money(e.exempt_amount),
-            e.tax_bucket,
-            e.quality.state,
-            e.rule_status or "",
+            _html_money(e.amount),
+            _html_money(e.taxable_amount),
+            _html_money(e.exempt_amount),
+            _humanize_slug(e.tax_bucket),
+            _humanize_slug(e.quality.state),
+            _humanize_slug(e.rule_status),
         ]
         for e in income.events
         if e.event_type == "INTEREST" and e.kind == "epf"
@@ -2205,9 +2359,9 @@ def _summary_html(
     sections.append(
         section(
             "EPF taxable and exempt interest",
-            f"<p>EPF taxable interest: {esc(_money(income.epf_taxable_interest))}; "
-            f"EPF exempt interest: {esc(_money(income.epf_exempt_interest))}; "
-            f"unknown split: {esc(_money(income.epf_unknown_interest))}.</p>"
+            f"<p>EPF taxable interest: {esc(_html_money(income.epf_taxable_interest))}; "
+            f"EPF exempt interest: {esc(_html_money(income.epf_exempt_interest))}; "
+            f"unknown split: {esc(_html_money(income.epf_unknown_interest))}.</p>"
             + _html_table(
                 ["Date", "Instrument", "Amount", "Taxable", "Exempt", "Classification", "Quality", "Rule status"],
                 epf_rows,
@@ -2223,9 +2377,9 @@ def _summary_html(
             r.sell_date.isoformat(),
             r.instrument_name,
             r.isin or "",
-            _units(r.units),
-            _money(r.sale_consideration),
-            _money(r.actual_cost),
+            _html_units(r.units),
+            _html_money(r.sale_consideration),
+            _html_money(r.actual_cost),
             _status_label_for_row(r),
             _what_to_enter_for_row(r),
             r.note or "",
@@ -2268,10 +2422,10 @@ def _summary_html(
     # Rules used
     all_rule_rows = [
         [
-            rule["id"],
+            _humanize_slug(str(rule["id"])),
             rule.get("section_label") or "",
             rule.get("evidence_label") or "",
-            rule.get("anchor") or "",
+            _html_rule_reference(str(rule.get("anchor") or "")),
             rule.get("sentence") or "",
         ]
         for rule in _rules_entries(all_rule_ids, gains.fy)
@@ -2346,7 +2500,8 @@ def _summary_html(
       body {{ font-size: 9pt; }}
       main {{ max-width: none; padding: 0; }}
       .sheet {{ border: 0; margin: 0; padding: 0; }}
-      .sheet + .sheet {{ break-before: page; }}
+      .sheet + .sheet {{ margin-top: 14px; padding-top: 10px; border-top: 1px solid #cbc4b6; }}
+      .section-head {{ break-after: avoid; }}
       .table-wrap {{ overflow: visible; max-width: none; }}
       table, table.wide {{ min-width: 0; width: 100%; font-size: 7.6pt; }}
       th, td {{ padding: 2px 3px; overflow-wrap: break-word; word-break: normal; }}

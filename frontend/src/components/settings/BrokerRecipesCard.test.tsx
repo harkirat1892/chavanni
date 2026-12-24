@@ -83,6 +83,9 @@ describe("BrokerRecipesCard", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Remove Acme/i }));
+    // Removing a user recipe now requires explicit confirmation first.
+    expect(screen.getByText("Acme — Custom CSV")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Confirm remove Acme/i }));
     await waitFor(() => {
       expect(screen.queryByText("Acme — Custom CSV")).toBeNull();
     });

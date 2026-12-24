@@ -112,12 +112,12 @@ export const OverviewMovers: React.FC<{
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--cv-gain)]">
                       <ShieldCheck className="w-4 h-4" />
-                      <span>Portfolio Health · All holdings in profit</span>
+                      <span>Portfolio Health · No holdings at a loss</span>
                     </div>
                     <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
                       {data.cost_unknown_count > 0 || data.unpriced_count > 0
-                        ? `Every priced position with a known cost in ${data.scope_label} currently trades above its FIFO cost basis. Holdings with unknown cost or no price are not included.`
-                        : `Every priced position in ${data.scope_label} currently trades above its FIFO cost basis.`}{" "}
+                        ? `Every priced position with a known cost in ${data.scope_label} is at or above its FIFO cost basis. Holdings with unknown cost or no price are not included.`
+                        : `Every priced position in ${data.scope_label} is at or above its FIFO cost basis.`}{" "}
                       Check LTCG exemption harvesting headroom or inspect look-through overlap.
                     </p>
                   </div>

@@ -4,6 +4,7 @@ import type { components } from "../../api/schema";
 import { RuleDetails } from "./RuleDetails";
 import { InfoTip } from "../common/InfoTip";
 import { Money } from "../money/Money";
+import { formatIndianUnits, formatTaxRuleRef } from "../../lib/format";
 
 type GainsResponse = components["schemas"]["GainsResponse"];
 
@@ -44,7 +45,7 @@ export const TaxSpeculativeSection: React.FC<{
               rel="noreferrer"
               className="underline text-[var(--cv-accent)]"
             >
-              docs/tax-rules.md#intraday-speculative
+              {formatTaxRuleRef("docs/tax-rules.md#intraday-speculative")}
             </a>
             . Speculation income is taxed at slab rates and is not included in the capital-gains
             estimate above; Chavanni doesn&apos;t know your slab. A speculation loss can be set off
@@ -83,7 +84,9 @@ export const TaxSpeculativeSection: React.FC<{
                         <td className="font-mono-code text-[12px] whitespace-nowrap">{r.sell_date}</td>
                         <td className="font-semibold">{r.instrument_name}</td>
                         <td className="text-[12px]">{r.account_label}</td>
-                        <td className="num">{Number(r.units).toFixed(3)}</td>
+                        <td className="num">
+                          {formatIndianUnits(r.units, { minDecimals: 3, maxDecimals: 3 })}
+                        </td>
                         <td className="num">
                           <Money value={r.buy_amount} privacy={privacy} decimals={2} />
                         </td>

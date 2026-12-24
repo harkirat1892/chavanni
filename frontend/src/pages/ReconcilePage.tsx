@@ -3,6 +3,7 @@ import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { EmptyState } from "../components/common/EmptyState";
 import { Money } from "../components/money/Money";
+import { formatIndianUnits } from "../lib/format";
 import { sourceKindLabel } from "../lib/sourceLabels";
 
 type ReconcileRowDto = components["schemas"]["ReconcileRowDto"];
@@ -186,7 +187,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                 {doubleCounts.map((d) => (
                   <li key={`${d.instrument_id}-${d.depository_event_ids.join("-")}`}>
                     <span className="font-semibold">{d.instrument_name}</span>:{" "}
-                    {Number(d.units).toFixed(4)} units · depository import
+                    {formatIndianUnits(d.units, { minDecimals: 4, maxDecimals: 4 })} units · depository import
                     {d.depository_import_ids.length === 1 ? "" : "s"}{" "}
                     {d.depository_import_ids.map((i) => `#${i}`).join(", ") || "—"} ·{" "}
                     {d.depository_accounts.join(", ")} vs {d.broker_accounts.join(", ")}
@@ -299,9 +300,9 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                                       (b) =>
                                         `${b.account_label}${b.as_of ? ` (${b.as_of})` : ""}: ${
                                           b.reported_units != null
-                                            ? `${Number(b.reported_units).toFixed(4)} statement, `
+                                            ? `${formatIndianUnits(b.reported_units, { minDecimals: 4, maxDecimals: 4 })} statement, `
                                             : ""
-                                        }${Number(b.computed_units).toFixed(4)} ledger`
+                                        }${formatIndianUnits(b.computed_units, { minDecimals: 4, maxDecimals: 4 })} ledger`
                                     )
                                     .join(" · ")}
                                 </div>
@@ -311,8 +312,8 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                           )}
                         </td>
                         <td className="font-mono-code text-[12px] whitespace-nowrap">{r.as_of}</td>
-                        <td className="num">{Number(r.reported_units).toFixed(4)}</td>
-                        <td className="num">{Number(r.computed_units).toFixed(4)}</td>
+                        <td className="num">{formatIndianUnits(r.reported_units, { minDecimals: 4, maxDecimals: 4 })}</td>
+                        <td className="num">{formatIndianUnits(r.computed_units, { minDecimals: 4, maxDecimals: 4 })}</td>
                         <td
                           className={`num font-semibold whitespace-nowrap ${
                             isMismatch ? "text-[var(--cv-loss)]" : "text-[var(--cv-ink-muted)]"
@@ -321,7 +322,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                           {isCompare
                             ? "—"
                             : isMismatch
-                            ? `${diff > 0 ? "▲ +" : "▼ −"}${Math.abs(diff).toFixed(4)}`
+                            ? `${diff > 0 ? "▲ +" : "▼ −"}${formatIndianUnits(Math.abs(diff), { minDecimals: 4, maxDecimals: 4 })}`
                             : "0.0000"}
                         </td>
                         <td className="num">

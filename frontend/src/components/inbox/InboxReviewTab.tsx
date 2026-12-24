@@ -11,6 +11,7 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { ApiError, apiJson } from "../../lib/api";
+import { formatEventType, formatIndianUnits } from "../../lib/format";
 import { formatIst } from "../../lib/istDate";
 import { isBalanceAsset } from "../../lib/manualAccounts";
 import { maskPan, maskPanText } from "../../lib/pan";
@@ -102,7 +103,12 @@ function rowValue(
   // The units of a balance asset can be rupees too.
   const isAmount =
     AMOUNT_FIELDS.has(field) || (field === "quantity" && isBalanceAsset(op.instrument_kind ?? ""));
-  return privacy && isAmount ? "₹ •••••" : String(value);
+  if (privacy && isAmount) return "₹ •••••";
+  if (field === "quantity" && !isBalanceAsset(op.instrument_kind ?? "")) {
+    return formatIndianUnits(String(value));
+  }
+  if (field === "event_type") return formatEventType(String(value));
+  return String(value);
 }
 
 /** A connected app wrote this, so any number in it can be an amount. */
@@ -1041,7 +1047,7 @@ export const InboxReviewTab: React.FC<{
                               <li key={idx}>
                                 {sf.trade_date} · {sf.instrument_name} ({sf.account_label}):{" "}
                                 <span className="font-mono-code font-semibold">
-                                  {sf.units_short}
+                                  {formatIndianUnits(sf.units_short)}
                                 </span>{" "}
                                 units short
                               </li>
@@ -1118,7 +1124,7 @@ export const InboxReviewTab: React.FC<{
                                           <div className="font-semibold">
                                             <span className="font-mono-code">#{op.event_id}</span>{" "}
                                             · {op.trade_date} ·{" "}
-                                            <span className="font-mono-code">{op.event_type}</span>{" "}
+                                            <span>{formatEventType(op.event_type)}</span>{" "}
                                             · {op.instrument_name || "Transaction"}
                                           </div>
                                           {op.account_label && (
@@ -1218,7 +1224,7 @@ export const InboxReviewTab: React.FC<{
                                           <div className="font-semibold">
                                             <span className="font-mono-code">#{op.event_id}</span>{" "}
                                             · {op.trade_date} ·{" "}
-                                            <span className="font-mono-code">{op.event_type}</span>{" "}
+                                            <span>{formatEventType(op.event_type)}</span>{" "}
                                             · {op.instrument_name || "Transaction"}
                                           </div>
                                           {op.account_label && (
@@ -1417,21 +1423,21 @@ export const InboxReviewTab: React.FC<{
                                     {imp.impact_kind === "cash" ? (
                                       <Money value={imp.before_units} privacy={privacy} />
                                     ) : (
-                                      imp.before_units
+                                      formatIndianUnits(imp.before_units)
                                     )}
                                   </td>
                                   <td className="num font-mono-code font-semibold">
                                     {imp.impact_kind === "cash" ? (
                                       <Money value={imp.after_units} privacy={privacy} />
                                     ) : (
-                                      imp.after_units
+                                      formatIndianUnits(imp.after_units)
                                     )}
                                   </td>
                                   <td className="num font-mono-code">
                                     {imp.impact_kind === "cash" ? (
                                       <Money value={imp.delta_units} privacy={privacy} />
                                     ) : (
-                                      imp.delta_units
+                                      formatIndianUnits(imp.delta_units)
                                     )}
                                   </td>
                                   <td className="num">
@@ -1620,8 +1626,8 @@ export const InboxReviewTab: React.FC<{
                                 className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
                               >
                                 <option value="">Choose…</option>
-                                <option value="add">Add units ({g.add_units})</option>
-                                <option value="skip">Skip ({g.skip_units})</option>
+                                <option value="add">Add units ({formatIndianUnits(g.add_units)})</option>
+                                <option value="skip">Skip ({formatIndianUnits(g.skip_units)})</option>
                               </select>
                             </div>
                           ))}
@@ -1674,7 +1680,7 @@ export const InboxReviewTab: React.FC<{
                                 )}
                               </td>
                               <td className="font-mono-code">{ev.trade_date}</td>
-                              <td className="font-mono-code">{ev.event_type}</td>
+                              <td>{formatEventType(ev.event_type)}</td>
                               <td>
                                 <div className="font-medium">{ev.instrument_name}</div>
                                 {ev.isin && (
@@ -1684,7 +1690,7 @@ export const InboxReviewTab: React.FC<{
                                 )}
                               </td>
                               <td>{ev.account_label}</td>
-                              <td className="num font-mono-code">{ev.quantity}</td>
+                              <td className="num font-mono-code">{formatIndianUnits(ev.quantity)}</td>
                               <td className="num">
                                 <Money value={ev.amount} privacy={privacy} />
                               </td>

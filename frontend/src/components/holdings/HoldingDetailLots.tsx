@@ -3,6 +3,7 @@ import type { components } from "../../api/schema";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { accountNameWithOwner } from "../../lib/pan";
+import { formatIndianUnits } from "../../lib/format";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 
@@ -48,9 +49,7 @@ export const HoldingDetailLots: React.FC<{
                         {accountNameWithOwner(l.account_label, l.owner_pan)}
                       </td>
                       <td className="num">
-                        {Number.isFinite(Number(l.remaining_units))
-                          ? Number(l.remaining_units).toFixed(3)
-                          : l.remaining_units}
+                        {formatIndianUnits(l.remaining_units, { minDecimals: 3, maxDecimals: 3 })}
                       </td>
                       <td className="num">
                         {l.remaining_cost === null ? (

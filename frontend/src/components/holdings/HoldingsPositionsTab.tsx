@@ -9,6 +9,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../../api/schema";
 import { holdingTotals } from "../../lib/holdingsTotals";
 import { isBalanceAsset } from "../../lib/manualAccounts";
+import { formatEventType } from "../../lib/format";
 import { unmatchedBadgeLabel, unmatchedSectionTitle, unmatchedUnitVerb } from "../../lib/unmatched";
 import { accountNameWithOwner } from "../../lib/pan";
 
@@ -702,7 +703,7 @@ export const HoldingsPositionsTab: React.FC<{
                         {sale.sell_date}
                       </div>
                       <div className="text-[10px] text-[var(--cv-ink-muted)]">
-                        {sale.event_type}
+                        {formatEventType(sale.event_type)}
                       </div>
                     </td>
                     <td className="num">

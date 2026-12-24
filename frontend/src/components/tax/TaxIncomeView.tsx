@@ -6,6 +6,7 @@ import { InfoTip } from "../common/InfoTip";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { RuleDetails } from "./RuleDetails";
+import { formatEventType } from "../../lib/format";
 import { qualityBrief } from "../../lib/quality";
 import {
   evidenceLabel,
@@ -73,7 +74,7 @@ export const TaxIncomeView: React.FC<{
             type: "bar" as const,
             stack: "inc",
             barMaxWidth: 20,
-            itemStyle: { color: tokens.palette[2] ?? tokens.accent },
+            itemStyle: { color: tokens.palette[4] ?? tokens.accent },
             data: pts.map((m) => Number(m.exempt_dividend)),
           },
           {
@@ -460,7 +461,7 @@ export const TaxIncomeView: React.FC<{
                               {e.trade_date}
                             </td>
                             <td className="font-semibold">{e.instrument_name}</td>
-                            <td className="text-[12px]">{e.event_type}</td>
+                            <td className="text-[12px]">{formatEventType(e.event_type)}</td>
                             <td className="num">
                               <Money value={e.amount} privacy={privacy} decimals={2} />
                             </td>

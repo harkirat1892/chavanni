@@ -435,7 +435,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       subtitle="Adds a dated transaction you can edit or reverse later"
       onClose={onClose}
     >
-      <form onSubmit={submitManual} className="space-y-3 text-[13px]">
+      <form onSubmit={submitManual} className="space-y-4 text-[13px]">
         <ManualEventFields
           pans={pans}
           accounts={accounts}
@@ -499,13 +499,15 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           </div>
         )}
 
-        <button
-          type="submit"
-          disabled={busy}
-          className="w-full py-2 px-3 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] font-semibold transition-colors"
-        >
-          {busy ? "Saving…" : "Save transaction"}
-        </button>
+        <div className="pt-2">
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-2 px-3 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] font-semibold transition-colors"
+          >
+            {busy ? "Saving…" : "Save transaction"}
+          </button>
+        </div>
       </form>
     </RightPanel>
   );

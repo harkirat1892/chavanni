@@ -42,6 +42,13 @@ class _SPACatchAllRoute(APIRoute):
 def spa_fallback(full_path: str, request: Request) -> Response:
     if full_path == "mcp" or full_path.startswith("mcp/"):
         raise HTTPException(status_code=404, detail="Not found")
+    if full_path == "favicon.svg":
+        icon = STATIC_DIR / "favicon.svg"
+        if icon.is_file():
+            headers = {"Cache-Control": "public, max-age=86400"}
+            if request.method == "HEAD":
+                return Response(status_code=200, media_type="image/svg+xml", headers=headers)
+            return FileResponse(icon, media_type="image/svg+xml", headers=headers)
     # A missing asset or script is a 404, never the HTML shell (an old tab after an update must
     # see that its chunk is gone instead of trying to run index.html as JavaScript).
     if full_path == "assets" or full_path.startswith("assets/") or Path(full_path).suffix:

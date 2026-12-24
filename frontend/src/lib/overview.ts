@@ -42,5 +42,5 @@ export function eventTypePillClass(eventType: string): string {
 }
 
 export function overviewPalette(): string[] {
-  return [1, 2, 3, 4, 5, 6].map((n) => `var(--cv-chart-${n})`);
+  return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `var(--cv-chart-${n})`);
 }

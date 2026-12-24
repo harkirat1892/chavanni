@@ -14,6 +14,7 @@ import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Money } from "../money/Money";
 import { accountNameWithOwner } from "../../lib/pan";
+import { formatEventType, formatIndianUnits } from "../../lib/format";
 import { HoldingEventEditForm } from "./HoldingEventEditForm";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
@@ -147,7 +148,7 @@ export const HoldingDetailTransactions: React.FC<{
                           {ev.trade_date}
                         </td>
                         <td className="text-[10.5px] sm:text-[11px]">
-                          <span className="break-words">{isFdSnapshot(ev) ? "Bank balance" : ev.event_type}</span>
+                          <span className="break-words">{isFdSnapshot(ev) ? "Bank balance" : formatEventType(ev.event_type)}</span>
                           <span className="block text-[10px] text-[var(--cv-ink-muted)] [overflow-wrap:anywhere]">
                             {accountNameWithOwner(ev.account_label, ev.owner_pan)}
                           </span>
@@ -160,9 +161,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 event_type: ev.event_type,
                               })
                                 ? "—"
-                                : Number.isFinite(Number(ev.quantity))
-                                  ? Number(ev.quantity).toFixed(3)
-                                  : ev.quantity}
+                                : formatIndianUnits(ev.quantity, { minDecimals: 3, maxDecimals: 3 })}
                             </span>
                             {ev.statement_note && (
                               <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
@@ -180,7 +179,7 @@ export const HoldingDetailTransactions: React.FC<{
                             )}
                             <QualityBadge
                               quality={ev.quality}
-                              subject={`${ev.event_type} on ${ev.trade_date}`}
+                              subject={`${formatEventType(ev.event_type)} on ${ev.trade_date}`}
                               compact
                             />
                           </span>

@@ -39,7 +39,7 @@ export interface ManualFormState {
 }
 
 const sectionLegend =
-  "text-[11px] font-semibold uppercase tracking-wide text-[var(--cv-ink-muted)] mb-1";
+  "text-[11px] font-semibold uppercase tracking-wide text-[var(--cv-ink-muted)] mb-2";
 const fieldLabel = "text-[12px] font-semibold text-[var(--cv-ink-muted)]";
 const fieldInput =
   "mt-1 w-full px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]";
@@ -90,7 +90,7 @@ export const ManualEventFields: React.FC<{
 
   return (
     <>
-      <fieldset className="min-w-0 space-y-2 border-0 p-0 m-0">
+      <fieldset className="min-w-0 space-y-2 border-0 p-0">
         <legend className={sectionLegend}>What are you adding?</legend>
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
@@ -129,7 +129,7 @@ export const ManualEventFields: React.FC<{
         </div>
       </fieldset>
 
-      <fieldset className="min-w-0 space-y-2 border-0 p-0 m-0">
+      <fieldset className="min-w-0 space-y-2 border-0 border-t border-[var(--cv-rule)] pt-4 p-0">
         <legend className={sectionLegend}>Instrument</legend>
         {searchSlot}
         <label className="block">
@@ -215,7 +215,7 @@ export const ManualEventFields: React.FC<{
         )}
       </fieldset>
 
-      <fieldset className="min-w-0 space-y-2 border-0 p-0 m-0">
+      <fieldset className="min-w-0 space-y-2 border-0 border-t border-[var(--cv-rule)] pt-4 p-0">
         <legend className={sectionLegend}>Owner &amp; account</legend>
         <label className="block">
           <span className={fieldLabel}>Owner PAN</span>
@@ -298,7 +298,7 @@ export const ManualEventFields: React.FC<{
         )}
       </fieldset>
 
-      <fieldset className="min-w-0 space-y-2 border-0 p-0 m-0">
+      <fieldset className="min-w-0 space-y-2 border-0 border-t border-[var(--cv-rule)] pt-4 p-0">
         <legend className={sectionLegend}>Transaction details</legend>
 
         {plan.mode === "units" && (

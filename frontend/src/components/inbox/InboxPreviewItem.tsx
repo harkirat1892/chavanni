@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import { maskPan, maskPanText } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
 import { Money } from "../money/Money";
+import { formatEventType, formatIndianUnits } from "../../lib/format";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
 import { UnknownFileGuidance } from "./UnknownFileGuidance";
@@ -555,7 +556,7 @@ export const InboxPreviewItem: React.FC<{
                                           <td className="font-mono-code text-[12px] whitespace-nowrap">
                                             {d.trade_date}
                                           </td>
-                                          <td>{d.event_type}</td>
+                                          <td>{formatEventType(d.event_type)}</td>
                                           <td className="font-semibold">
                                             {d.instrument_name}
                                             {d.fd_reference_masked && !privacy && (
@@ -565,7 +566,9 @@ export const InboxPreviewItem: React.FC<{
                                           <td className="text-[12px] text-[var(--cv-ink-muted)]">
                                             {d.account_label}
                                           </td>
-                                          <td className="num">{Number(d.quantity).toFixed(4)}</td>
+                                          <td className="num">
+                                            {formatIndianUnits(d.quantity, { minDecimals: 4, maxDecimals: 4 })}
+                                          </td>
                                           <td className="num">
                                             {alreadyCounted ? (
                                               <span className="text-[var(--cv-ink-muted)]">—</span>

@@ -43,6 +43,10 @@
   --cv-chart-4: #3f6b5a;
   --cv-chart-5: #5b6f96;
   --cv-chart-6: #7a5a86;
+  --cv-chart-7: #2d7a78;
+  --cv-chart-8: #b5653d;
+  --cv-chart-9: #6b7d3b;
+  --cv-chart-10: #994d6b;
   --cv-chart-area-from: rgba(27, 39, 72, 0.16);
   --cv-chart-area-to: rgba(27, 39, 72, 0);
 }
@@ -83,6 +87,10 @@
   --cv-chart-4: #64c99a;
   --cv-chart-5: #8aa4d6;
   --cv-chart-6: #c5a3d4;
+  --cv-chart-7: #5cc4c0;
+  --cv-chart-8: #e39a68;
+  --cv-chart-9: #a8c468;
+  --cv-chart-10: #df8aae;
   --cv-chart-area-from: rgba(236, 230, 216, 0.14);
   --cv-chart-area-to: rgba(236, 230, 216, 0);
 }

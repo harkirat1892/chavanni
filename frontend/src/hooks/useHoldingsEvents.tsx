@@ -13,6 +13,7 @@ import {
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
 import { accountNameWithOwner } from "../lib/pan";
+import { formatEventType, formatIndianUnits } from "../lib/format";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 
@@ -166,7 +167,7 @@ export function useHoldingsEvents({
                   ev.event_type
                 )}`}
               >
-                {ev.event_type}
+                {formatEventType(ev.event_type)}
               </span>
               {ev.nps_scheme_change && (
                 <span
@@ -198,7 +199,7 @@ export function useHoldingsEvents({
         header: "Units",
         cell: ({ row }) => hidesEventUnitsAndPrice(row.original) ? "—" : (
           <span className="inline-flex flex-col items-end">
-            <span>{Number(row.original.quantity).toFixed(4)}</span>
+            <span>{formatIndianUnits(row.original.quantity, { minDecimals: 4, maxDecimals: 4 })}</span>
             {row.original.statement_note && (
               <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
                 {row.original.statement_note}
@@ -239,7 +240,7 @@ export function useHoldingsEvents({
             )}
             <QualityBadge
               quality={row.original.quality}
-              subject={`${ev.event_type} ${ev.instrument_name} on ${ev.trade_date}`}
+              subject={`${formatEventType(ev.event_type)} ${ev.instrument_name} on ${ev.trade_date}`}
               compact
             />
           </span>

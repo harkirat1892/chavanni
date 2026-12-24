@@ -1,6 +1,7 @@
 import { Lock } from "lucide-react";
 import React from "react";
 import { accountNameWithOwner } from "../../lib/pan";
+import { formatEventType, formatIndianUnits } from "../../lib/format";
 import { showsEventAmount } from "../../lib/holdingsPanel";
 import { Money, ReturnBadge } from "../money/Money";
 import { ToggleSwitch } from "../common/ToggleSwitch";
@@ -151,7 +152,9 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
                     )}
                   </span>
                 </td>
-                <td className="num whitespace-nowrap">{Number(h.units).toFixed(3)}</td>
+                <td className="num whitespace-nowrap">
+                  {formatIndianUnits(h.units, { minDecimals: 3, maxDecimals: 3 })}
+                </td>
                 <td className="num whitespace-nowrap hidden sm:table-cell">
                   <Money value={h.cost_basis} privacy={privacy} decimals={2} />
                 </td>
@@ -210,8 +213,8 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
         <span className="font-semibold text-[var(--cv-ink)]">Recent NPS activity: </span>
         {events.slice(0, 5).map((ev) => (
           <span key={ev.id} className="inline-block mr-3">
-            {ev.trade_date} · {ev.event_type} · {ev.instrument_name} ·{" "}
-            {Number(ev.quantity).toLocaleString("en-IN", { maximumFractionDigits: 3 })} units ·{" "}
+            {ev.trade_date} · {formatEventType(ev.event_type)} · {ev.instrument_name} ·{" "}
+            {formatIndianUnits(ev.quantity, { maxDecimals: 3 })} units ·{" "}
             {showsEventAmount(ev) ? (
               <Money value={ev.amount} privacy={privacy} decimals={2} />
             ) : (

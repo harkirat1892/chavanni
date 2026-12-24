@@ -2561,7 +2561,9 @@ def _option_saving(before: _TrialMetrics, after: _TrialMetrics) -> tuple[Decimal
 
 
 def _money_text(value: Decimal) -> str:
-    return f"₹{value:,.2f}"
+    from chavanni.core.tax.rules import format_inr
+
+    return format_inr(value, decimals=2)
 
 
 def _statement_bonus_credit_risk(

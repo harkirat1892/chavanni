@@ -6,6 +6,7 @@ import { LedgerTable } from "../common/LedgerTable";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { accountNameWithOwner } from "../../lib/pan";
+import { formatIndianUnits } from "../../lib/format";
 
 type LotDto = components["schemas"]["LotDto"];
 
@@ -57,7 +58,8 @@ export const HoldingsLotsTab: React.FC<{
         id: "remaining_units",
         accessorFn: (r) => Number(r.remaining_units),
         header: "Open units",
-        cell: ({ row }) => Number(row.original.remaining_units).toFixed(3),
+        cell: ({ row }) =>
+          formatIndianUnits(row.original.remaining_units, { minDecimals: 3, maxDecimals: 3 }),
       },
       {
         id: "remaining_cost",

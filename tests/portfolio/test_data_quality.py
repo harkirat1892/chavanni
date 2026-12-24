@@ -649,3 +649,24 @@ def test_split_shares_not_verified_rule_maps_to_holding_period_unverified(tmp_pa
         assert mcp_g["rows"][0]["quality"] == row["quality"]
         assert mcp_g["tax_quality"] == gains["tax_quality"]
     conn.close()
+
+
+def test_quality_notes_use_indian_commas_and_dominant_price_missing_label() -> None:
+    from decimal import Decimal
+
+    from chavanni.core.ledger.quality import (
+        PRICE_MISSING,
+        SGB_PRICE_ESTIMATED,
+        build_quality,
+        make_reason,
+    )
+
+    q = build_quality(
+        [
+            make_reason(PRICE_MISSING),
+            make_reason(SGB_PRICE_ESTIMATED, value=Decimal("209600.00")),
+        ]
+    )
+    assert q.label == "Price missing"
+    assert "₹2,09,600.00" in q.note
+    assert "₹209,600.00" not in q.note

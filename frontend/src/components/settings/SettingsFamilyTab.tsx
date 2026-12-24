@@ -2,6 +2,7 @@ import React, { useEffect } from "react";
 import type { components } from "../../api/schema";
 import { PanText } from "../common/PanText";
 import { accountNameWithOwner, maskPan, maskPanText } from "../../lib/pan";
+import { formatAccountKind } from "../../lib/format";
 
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
@@ -197,7 +198,7 @@ export const SettingsFamilyTab: React.FC<{
                           : undefined
                       }
                     >
-                      <td>{a.kind}</td>
+                      <td>{formatAccountKind(a.kind)}</td>
                       <td className="font-semibold">{a.institution}</td>
                       <td className="font-mono-code text-[12px]">
                         {accountNameWithOwner(a.external_id, a.owner_pan)}
