@@ -79,7 +79,7 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
 
     {holdings.length > 0 && (
       <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
-        <table className="cv-ledger-table cv-ledger-table-compact text-[12px] w-full sm:min-w-[780px] [&_th]:px-1 [&_td]:px-1 sm:[&_th]:px-2 sm:[&_td]:px-2">
+        <table className="cv-ledger-table cv-ledger-table-compact text-[12px] w-full min-w-[400px] sm:min-w-[780px] [&_th]:px-1.5 [&_td]:px-1.5 sm:[&_th]:px-2 sm:[&_td]:px-2">
           <thead>
             <tr>
               <th>Scheme</th>
@@ -95,7 +95,7 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
           <tbody>
             {holdings.map((h) => (
               <tr key={h.instrument_id}>
-                <td className="min-w-0 sm:min-w-[180px]">
+                <td className="min-w-[160px] sm:min-w-[180px]">
                   <div className="font-semibold text-[11.5px] sm:text-[12px] break-words">
                     {h.name}
                   </div>

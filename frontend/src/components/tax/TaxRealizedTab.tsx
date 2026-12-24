@@ -300,9 +300,9 @@ export const TaxRealizedTab: React.FC<{
 
       {(gains.section_totals ?? []).length > 0 && (
         <section className="space-y-2" aria-labelledby="section-totals-heading">
-          <h3 id="section-totals-heading" className="text-[14px] font-semibold">
+          <h2 id="section-totals-heading" className="text-[14px] font-semibold">
             Totals by section and rate
-          </h3>
+          </h2>
           <div className="cv-card overflow-x-auto" tabIndex={0}>
             <table className="cv-ledger-table">
               <thead>

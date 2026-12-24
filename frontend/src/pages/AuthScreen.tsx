@@ -276,7 +276,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const ThemeIcon = themeMode === "light" ? Sun : themeMode === "dark" ? Moon : Monitor;
 
   return (
-    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-[1.05fr_1fr] bg-[var(--cv-surface)] text-[var(--cv-ink)]">
+    <main className="min-h-screen grid grid-cols-1 lg:grid-cols-[1.05fr_1fr] bg-[var(--cv-surface)] text-[var(--cv-ink)]">
       {/* Left Brand Showcase Vault */}
       <section className="relative overflow-hidden bg-[#17223f] text-[#f4ecdc] p-8 sm:p-12 lg:p-16 flex flex-col justify-between">
         {/* Subtle guilloche radial coin motif */}
@@ -762,6 +762,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           )}
         </div>
       </section>
-    </div>
+    </main>
   );
 };

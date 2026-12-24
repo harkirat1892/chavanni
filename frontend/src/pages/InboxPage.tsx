@@ -47,7 +47,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[20px] font-semibold tracking-tight">Inbox</h1>
-        <div className="flex items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
+        <div
+          role="group"
+          aria-label="Inbox sections"
+          className="flex items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]"
+        >
           {(
             [
               ["review", pendingReviewCount > 0 ? `To review (${pendingReviewCount})` : "To review"],
@@ -59,6 +63,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             <button
               key={id}
               type="button"
+              aria-pressed={subTab === id}
+              aria-current={subTab === id ? "true" : undefined}
               onClick={() => {
                 s.setError(null);
                 setSubTab(id);

@@ -125,24 +125,22 @@ export function useFocusTrap(
         return;
       }
       if (nonModalRef.current || e.key !== "Tab") return;
+      // Manage every Tab press inside a modal trap so browsers like WebKit (whose native Tab
+      // skips buttons) cannot jump out of the dialog into fields behind it.
+      e.preventDefault();
       const items = focusableInside(root);
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (items.length === 0) {
-        e.preventDefault();
         root.focus();
         return;
       }
-      const first = items[0];
-      const last = items[items.length - 1];
-      const inside = active !== null && root.contains(active);
+      const idx = active !== null ? items.indexOf(active) : -1;
       if (e.shiftKey) {
-        if (!inside || active === first) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (!inside || active === last) {
-        e.preventDefault();
-        first.focus();
+        const prevIdx = idx <= 0 ? items.length - 1 : idx - 1;
+        items[prevIdx].focus();
+      } else {
+        const nextIdx = idx < 0 || idx >= items.length - 1 ? 0 : idx + 1;
+        items[nextIdx].focus();
       }
     };
     trap = registerTrap(onKey, priority, () => containerRef.current);

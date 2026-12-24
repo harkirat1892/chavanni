@@ -331,7 +331,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
+        <div
+          role="group"
+          aria-label="Settings sections"
+          className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]"
+        >
           {(
             [
               ["family", "Family & PANs", Users],
@@ -344,6 +348,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <button
               key={id}
               type="button"
+              aria-pressed={subTab === id}
+              aria-current={subTab === id ? "true" : undefined}
               onClick={() => {
                 setSubTab(id);
                 onChangeSubTab?.(id);

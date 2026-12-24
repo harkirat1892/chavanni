@@ -285,9 +285,15 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       )}
 
       {/* Unified 3-Tab Strip */}
-      <div className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 w-fit shadow-[var(--cv-shadow-card)]">
+      <div
+        role="group"
+        aria-label="Tax sections"
+        className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 w-fit shadow-[var(--cv-shadow-card)]"
+      >
         <button
           type="button"
+          aria-pressed={tab === "realized"}
+          aria-current={tab === "realized" ? "true" : undefined}
           onClick={() => setTab("realized")}
           className={`px-3 py-1 rounded-[2px] text-[13px] transition-colors ${
             tab === "realized"
@@ -299,6 +305,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         </button>
         <button
           type="button"
+          aria-pressed={tab === "harvest"}
+          aria-current={tab === "harvest" ? "true" : undefined}
           onClick={() => setTab("harvest")}
           className={`px-3 py-1 rounded-[2px] text-[13px] transition-colors ${
             tab === "harvest"
@@ -310,6 +318,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         </button>
         <button
           type="button"
+          aria-pressed={tab === "income"}
+          aria-current={tab === "income" ? "true" : undefined}
           onClick={() => setTab("income")}
           className={`px-3 py-1 rounded-[2px] text-[13px] transition-colors ${
             tab === "income"

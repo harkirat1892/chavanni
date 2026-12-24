@@ -58,7 +58,7 @@ export const SavedColumnMappingsCard: React.FC<{ onMessage?: (message: string) =
           {error}
         </div>
       )}
-      <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto">
+      <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
         <table className="cv-ledger-table">
           <thead>
             <tr>

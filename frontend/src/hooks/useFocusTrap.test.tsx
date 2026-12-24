@@ -137,4 +137,54 @@ describe("useFocusTrap", () => {
       outside.remove();
     }
   });
+
+  it("handles every Tab press inside a modal dialog so WebKit cannot skip buttons and escape", async () => {
+    const outsideInput = document.createElement("input");
+    outsideInput.setAttribute("aria-label", "Behind dialog");
+    document.body.appendChild(outsideInput);
+    outsideInput.focus();
+
+    function ModalWithCheckboxAndButtons() {
+      const ref = useRef<HTMLDivElement | null>(null);
+      useFocusTrap(true, ref, () => {});
+      return (
+        <div ref={ref} role="dialog" aria-modal="true" tabIndex={-1}>
+          <button type="button">Close</button>
+          <input type="checkbox" aria-label="Confirm restore" />
+          <button type="button">Cancel</button>
+        </div>
+      );
+    }
+
+    try {
+      render(<ModalWithCheckboxAndButtons />);
+      await flushTimer();
+      expect(document.activeElement?.textContent).toBe("Close");
+
+      // Tab from middle control (checkbox) must preventDefault and focus Cancel button explicitly
+      const checkbox = screen.getByLabelText("Confirm restore");
+      checkbox.focus();
+      const tabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(tabEvent);
+      expect(tabEvent.defaultPrevented).toBe(true);
+      expect(document.activeElement?.textContent).toBe("Cancel");
+
+      // Shift+Tab from Cancel must preventDefault and return to checkbox
+      const shiftTabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(shiftTabEvent);
+      expect(shiftTabEvent.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(checkbox);
+    } finally {
+      outsideInput.remove();
+    }
+  });
 });

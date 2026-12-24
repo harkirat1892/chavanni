@@ -28,9 +28,9 @@ export const TaxIncompleteSection: React.FC<{
   const qualityUi = useContext(QualityUiContext);
   return (
         <section className="space-y-2" aria-labelledby="needs-cost-heading">
-          <h3 id="needs-cost-heading" className="text-[14px] font-semibold">
+          <h2 id="needs-cost-heading" className="text-[14px] font-semibold">
             Sales needing details ({incompleteRows.length})
-          </h3>
+          </h2>
           <ul className="cv-card divide-y divide-[var(--cv-rule)]">
             {incompleteRows.map((r: IncompleteGainRowDto, index) => {
               const key = `${r.sell_event_id}-${r.lot_id}-${index}`;

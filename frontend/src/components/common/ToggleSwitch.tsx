@@ -29,14 +29,14 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
       className="inline-flex items-center gap-2 text-[12px] font-semibold disabled:opacity-50 cursor-pointer select-none"
     >
       <span
-        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+        className={`cv-switch-track relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
           checked
             ? "border-[var(--cv-accent)] bg-[var(--cv-accent)]"
             : "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)]"
         }`}
       >
         <span
-          className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+          className={`cv-switch-knob inline-block h-3.5 w-3.5 rounded-full border border-transparent transition-transform ${
             checked
               ? "translate-x-4 bg-[var(--cv-accent-ink)]"
               : "translate-x-0.5 bg-[var(--cv-ink-muted)]"

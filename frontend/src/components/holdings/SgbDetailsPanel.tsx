@@ -38,7 +38,7 @@ export const SgbDetailsPanel: React.FC<{
   return (
     <div className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2 text-[12px]">
       <div className="flex items-center justify-between gap-2">
-        <h4 className="font-semibold text-[13px]">SGB details</h4>
+        <h3 className="font-semibold text-[13px]">SGB details</h3>
         <span
           className={`px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border ${
             details.from_builtin_table

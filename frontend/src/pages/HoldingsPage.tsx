@@ -91,12 +91,17 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     <div className="space-y-4">
       <h1 className="sr-only">Holdings</h1>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
+        <div
+          role="group"
+          aria-label="Holdings views"
+          className="flex items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]"
+        >
           {(["positions", "lots", "events"] as const).map((t) => (
             <button
               key={t}
               type="button"
               aria-pressed={subTab === t}
+              aria-current={subTab === t ? "true" : undefined}
               onClick={() => setSubTab(t)}
               className={`px-3 py-1 rounded-[2px] text-[13px] transition-colors ${
                 subTab === t

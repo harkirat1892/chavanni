@@ -249,7 +249,7 @@ export const TaxIncomeView: React.FC<{
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Dividends by period (Form ITR-2, Schedule OS item 10)
             </div>
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
@@ -361,7 +361,7 @@ export const TaxIncomeView: React.FC<{
 
         <div className="space-y-4">
           <section className="space-y-2">
-            <h3 className="text-[14px] font-semibold">By Instrument</h3>
+            <h2 className="text-[14px] font-semibold">By Instrument</h2>
             <div className="cv-card overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
@@ -426,7 +426,7 @@ export const TaxIncomeView: React.FC<{
           </section>
 
           <section className="space-y-2">
-            <h3 className="text-[14px] font-semibold">Payout Ledger ({income.events.length})</h3>
+            <h2 className="text-[14px] font-semibold">Payout Ledger ({income.events.length})</h2>
             <div className="cv-card overflow-x-auto max-h-[340px]" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>

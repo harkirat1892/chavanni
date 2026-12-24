@@ -335,6 +335,37 @@
   transition: transform 200ms ease-out;
 }
 
+@media (forced-colors: active) {
+  [role="switch"] .cv-switch-track {
+    border-color: ButtonText;
+  }
+
+  [role="switch"][aria-checked="true"] .cv-switch-track {
+    border-color: Highlight;
+    background-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  [role="switch"] .cv-switch-knob {
+    border: 2px solid ButtonText;
+    background-color: ButtonText;
+    forced-color-adjust: none;
+  }
+
+  [role="switch"][aria-checked="true"] .cv-switch-knob {
+    border-color: HighlightText;
+    background-color: HighlightText;
+  }
+
+  .cv-review-item[aria-current="true"],
+  [role="tab"][aria-selected="true"],
+  [aria-current="true"],
+  nav [aria-current="page"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cv-panel-slide,
   * {

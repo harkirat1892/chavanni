@@ -145,7 +145,11 @@ const NpsPanel: React.FC<NpsPanelProps> = ({ privacy, selectedPan, onChanged }) 
 
       {open && (
         <div className="space-y-3 border-t border-[var(--cv-rule)] pt-3">
-          <div className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 text-[12px] w-fit">
+          <div
+            role="group"
+            aria-label="NPS actions"
+            className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 text-[12px] w-fit"
+          >
             {(
               [
                 ["account", "Add account"],
@@ -158,6 +162,8 @@ const NpsPanel: React.FC<NpsPanelProps> = ({ privacy, selectedPan, onChanged }) 
               <button
                 key={id}
                 type="button"
+                aria-pressed={formTab === id}
+                aria-current={formTab === id ? "true" : undefined}
                 onClick={() => setFormTab(id)}
                 className={`px-2.5 py-1 rounded-[2px] ${
                   formTab === id

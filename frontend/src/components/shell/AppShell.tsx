@@ -272,6 +272,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? "page" : undefined}
                 title={
                   badge && badge.count > 0
                     ? `${item.label} — ${badge.label ?? `${badge.count} item${badge.count === 1 ? "" : "s"} need attention`}`
@@ -364,7 +365,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         {/* Contextual Top Bar + permanent sample strip */}
         <header className="sticky top-0 z-30 bg-[var(--cv-surface)] border-b border-[var(--cv-rule-strong)]">
         <div className="h-[52px] px-3 sm:px-6 relative flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex flex-1 items-center gap-2 sm:gap-2.5 min-w-0">
             <div className="md:hidden shrink-0">
               <BrandMark size={24} />
             </div>
@@ -395,7 +396,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     clearIntent("pan");
                     onSelectPan(e.target.value);
                   }}
-                  className="text-[13px] font-medium px-0.5 py-0.5 rounded-none border-0 border-b border-[var(--cv-rule-strong)] bg-transparent text-[var(--cv-ink)] max-w-[170px] sm:max-w-none truncate"
+                  className="text-[13px] font-medium px-0.5 py-0.5 rounded-none border-0 border-b border-[var(--cv-rule-strong)] bg-transparent text-[var(--cv-ink)] min-w-0 w-full max-w-[170px] sm:max-w-[220px] lg:w-auto lg:max-w-none truncate"
                 >
                   <option value="">Family (All PANs)</option>
                   {pans.map((p) => (
@@ -406,7 +407,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </select>
 
                 <div
-                  className="hidden sm:inline-flex items-center gap-3 shrink-0"
+                  className="hidden lg:inline-flex items-center gap-3 shrink-0"
                   role="group"
                   aria-label="Asset type"
                   aria-busy={loading && showScopeBar ? true : undefined}
@@ -452,7 +453,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {loading && (
               <span
                 role="status"
@@ -481,7 +482,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               onClick={onTogglePrivacy}
               title="Toggle privacy masking (shortcut: P)"
               aria-pressed={privacy}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] border text-[12px] transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-[2px] border text-[12px] transition-colors ${
                 privacy
                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] font-semibold"
                   : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
@@ -549,12 +550,12 @@ export const AppShell: React.FC<AppShellProps> = ({
         )}
         </header>
 
-        {/* Mobile Asset Bucket Strip (<640px) when in portfolio scope */}
+        {/* Compact Asset Bucket Strip (<1024px) when in portfolio scope */}
         {showScopeBar && (
           <section
             aria-label="Asset type filter"
             aria-busy={loading ? true : undefined}
-            className="sm:hidden px-3 py-1.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)] overflow-x-auto"
+            className="lg:hidden px-3 sm:px-6 py-1.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)] overflow-x-auto"
           >
             <div
               className="inline-flex items-center gap-1"
@@ -614,6 +615,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               key={item.id}
               type="button"
+              aria-current={active ? "page" : undefined}
               title={
                 badge && badge.count > 0
                   ? `${item.label} — ${badge.label ?? `${badge.count} item${badge.count === 1 ? "" : "s"} need attention`}`
@@ -682,6 +684,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     key={item.id}
                     type="button"
                     role="menuitem"
+                    aria-current={active ? "page" : undefined}
                     onClick={() => {
                       onSelectTab(item.id);
                       setMoreOpen(false);

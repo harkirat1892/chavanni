@@ -857,7 +857,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
   return (
     <section className="space-y-2" aria-label="Corporate actions">
       <div className="flex items-center justify-between">
-        <h4 className="font-semibold text-[13px]">Corporate actions ({actions.length})</h4>
+        <h3 className="font-semibold text-[13px]">Corporate actions ({actions.length})</h3>
         {canAdd && formFor === null && (
           <button
             type="button"

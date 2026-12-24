@@ -360,7 +360,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="p-4 divide-y divide-[var(--cv-rule)] max-h-[70vh] overflow-y-auto">
+          <div
+            tabIndex={0}
+            className="p-4 divide-y divide-[var(--cv-rule)] max-h-[70vh] overflow-y-auto"
+          >
             {SHORTCUTS_LIST.map((s) => (
               <div key={s.label} className="py-2 flex items-center justify-between gap-3 text-[13px]">
                 <span className="text-[var(--cv-ink)]">{s.label}</span>

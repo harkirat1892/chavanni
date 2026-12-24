@@ -16,7 +16,7 @@ export const TaxSpeculativeSection: React.FC<{
 }> = ({ gains, privacy, rowsFiltered, expandedSpecKey, setExpandedSpecKey }) => (
         <section className="space-y-2" aria-labelledby="speculative-heading">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 id="speculative-heading" className="text-[14px] font-semibold flex flex-wrap items-center gap-2">
+            <h2 id="speculative-heading" className="text-[14px] font-semibold flex flex-wrap items-center gap-2">
               <span>
                 Speculative / intraday ({gains.speculative_rows.length}
                 {gains.speculative_rows.length !== gains.speculative_rows_count
@@ -28,7 +28,7 @@ export const TaxSpeculativeSection: React.FC<{
                 Not verified
               </span>
               <InfoTip term="INTRADAY_SPECULATIVE" />
-            </h3>
+            </h2>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {rowsFiltered ? "All-assets profit / loss total: " : "Profit / loss total: "}
               <Money value={gains.speculative_gain} privacy={privacy} decimals={2} signed showArrow />

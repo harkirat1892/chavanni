@@ -67,6 +67,17 @@ type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 type McpTokenCreatedResponse = components["schemas"]["McpTokenCreatedResponse"];
 type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
 
+const TAB_PAGE_TITLES: Record<NavTab, string> = {
+  overview: "Summary",
+  holdings: "Holdings",
+  health: "Quality",
+  tax: "Tax",
+  inbox: "Inbox",
+  reconcile: "Reconcile",
+  overlap: "Look-through",
+  settings: "Settings",
+};
+
 const TAB_LOADING_LABELS: Record<NavTab, string> = {
   overview: "Loading portfolio & computing returns…",
   holdings: "Loading holdings, lots & transactions…",
@@ -323,6 +334,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     setApiDataMode(dataMode);
   }, [dataMode]);
+  useEffect(() => {
+    if (auth && (!auth.authenticated || auth.scope !== "full")) {
+      document.title = "Sign in — Chavanni";
+      return;
+    }
+    const pageTitle = TAB_PAGE_TITLES[tab] ?? "Summary";
+    document.title = `${pageTitle} — Chavanni`;
+  }, [auth, tab]);
 
   const {
     meta,

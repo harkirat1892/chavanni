@@ -76,10 +76,10 @@ export const HoldingDetailTransactions: React.FC<{
   onDeleteEvent,
 }) => (
           <div className="space-y-1.5">
-            <h4 className="font-semibold text-[13px]">
+            <h3 className="font-semibold text-[13px]">
               {detail.fixed_deposits?.some((deposit) => deposit.tracking === "summary")
                 ? "Balance snapshots" : "Transactions"} ({detail.events.length})
-            </h4>
+            </h3>
             {mutErr && (
               <div
                 role="alert"

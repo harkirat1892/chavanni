@@ -535,10 +535,11 @@ export const InboxReviewTab: React.FC<{
                     <li key={it.id}>
                       <button
                         type="button"
+                        aria-current={selectedId === it.id ? "true" : undefined}
                         onClick={() => selectItem(it.id)}
-                        className={`w-full text-left p-2.5 rounded-[2px] border transition-colors ${
+                        className={`cv-review-item w-full text-left p-2.5 rounded-[2px] border transition-colors ${
                           selectedId === it.id
-                            ? "border-[var(--cv-accent)] bg-[var(--cv-accent)]/5"
+                            ? "border-[var(--cv-accent)] border-l-4 bg-[var(--cv-accent)]/5"
                             : "border-[var(--cv-rule)] hover:border-[var(--cv-rule-strong)]"
                         }`}
                       >
@@ -586,10 +587,11 @@ export const InboxReviewTab: React.FC<{
                     <li key={it.id}>
                       <button
                         type="button"
+                        aria-current={selectedId === it.id ? "true" : undefined}
                         onClick={() => selectItem(it.id)}
-                        className={`w-full text-left p-2.5 rounded-[2px] border transition-colors ${
+                        className={`cv-review-item w-full text-left p-2.5 rounded-[2px] border transition-colors ${
                           selectedId === it.id
-                            ? "border-[var(--cv-accent)] bg-[var(--cv-accent)]/5"
+                            ? "border-[var(--cv-accent)] border-l-4 bg-[var(--cv-accent)]/5"
                             : "border-[var(--cv-rule)] hover:border-[var(--cv-rule-strong)]"
                         }`}
                       >

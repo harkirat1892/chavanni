@@ -500,12 +500,12 @@ export const HoldingsPositionsTab: React.FC<{
                     <div className="font-semibold text-[var(--cv-ink)]">
                       Total ({rows.length})
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 min-[420px]:grid-cols-3 gap-2">
                       <div className="min-w-0">
                         <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
                           Invested
                         </div>
-                        <div className="font-semibold break-words">
+                        <div className="font-semibold">
                           <Money value={totals.invested} privacy={privacy} />
                         </div>
                       </div>
@@ -513,22 +513,22 @@ export const HoldingsPositionsTab: React.FC<{
                         <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
                           Market value
                         </div>
-                        <div className="font-semibold break-words">
+                        <div className="font-semibold">
                           <Money value={totals.netWorth} privacy={privacy} />
                         </div>
                       </div>
-                      <div className="min-w-0">
+                      <div className="min-w-0 col-span-2 min-[420px]:col-span-1">
                         <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
                           Unrealized P&amp;L
                         </div>
-                        <div className="font-semibold break-words">
+                        <div className="font-semibold">
                           <Money
                             value={totals.gain}
                             privacy={privacy}
                             signed
                             showArrow
                             pct={totals.gainPct}
-                            className="!whitespace-normal break-words"
+                            wrapPct
                           />
                         </div>
                       </div>
@@ -665,9 +665,9 @@ export const HoldingsPositionsTab: React.FC<{
       {soldOutSales.length > 0 && (
         <div className="cv-card p-3.5 space-y-2">
           <div>
-            <h3 className="text-[13px] font-semibold text-[var(--cv-ink)]">
+            <h2 className="text-[13px] font-semibold text-[var(--cv-ink)]">
               {unmatchedSectionTitle(soldOutSales)}
-            </h3>
+            </h2>
             <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
               Sold-out instruments whose units have no earlier purchase on record. They are left
               out of positions, totals and allocation until the earlier purchase is added.
