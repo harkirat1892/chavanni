@@ -286,12 +286,14 @@ def match_own_transfers(ledger: Ledger, cutoff: date | None = None) -> EventPair
 
 
 def _is_merger_out(ev: LedgerEvent, ledger: Ledger) -> bool:
+    if ev.event_type != "SWITCH_OUT_MERGER" and ev.event_type != "TRANSFER_OUT":
+        return False
     inst = ledger.instruments.get(ev.instrument_id)
     if inst is None or inst.effective_kind != "mutual_fund":
         return False
     if ev.event_type == "SWITCH_OUT_MERGER":
         return True
-    if ev.event_type != "TRANSFER_OUT" or _merger_row_blocked(ev):
+    if _merger_row_blocked(ev):
         return False
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     if detail.get("merger"):
@@ -304,12 +306,14 @@ def _is_merger_out(ev: LedgerEvent, ledger: Ledger) -> bool:
 
 
 def _is_merger_in(ev: LedgerEvent, ledger: Ledger) -> bool:
+    if ev.event_type != "SWITCH_IN_MERGER" and ev.event_type != "TRANSFER_IN":
+        return False
     inst = ledger.instruments.get(ev.instrument_id)
     if inst is None or inst.effective_kind != "mutual_fund":
         return False
     if ev.event_type == "SWITCH_IN_MERGER":
         return True
-    if ev.event_type != "TRANSFER_IN" or _merger_row_blocked(ev):
+    if _merger_row_blocked(ev):
         return False
     return (
         is_depository_row(ev)

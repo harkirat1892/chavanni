@@ -311,3 +311,42 @@ def test_price_on_and_after_use_single_pass_trade_and_statement_indices(
         assert [p[0] for p in pairs] == days
         assert days == sorted(days)
 
+
+def test_instrument_effective_kind_is_cached_and_event_facts_matches_full(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from chavanni.core.ledger import models as models_mod
+    from chavanni.core.ledger.engine import event_facts
+    from chavanni.core.ledger.quality import acquisition_facts
+
+    _, ledger = _seeded(tmp_path)
+    calls = 0
+    orig = models_mod.effective_instrument_kind
+
+    def _counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(models_mod, "effective_instrument_kind", _counting)
+
+    for inst in ledger.instruments.values():
+        assert inst.effective_kind == orig(
+            kind=inst.kind,
+            isin=inst.isin,
+            ticker=inst.ticker,
+            name=inst.name,
+            category=inst.category,
+            sub_category=inst.sub_category,
+            metadata=inst.metadata,
+        )
+    # Accessing inst.effective_kind on already-constructed instruments must not recompute.
+    assert calls == 0
+
+    for ev in ledger.events:
+        got = event_facts(ledger, ev)
+        if ev.event_type != "OPENING_LOT" or ev.statement_units is None:
+            if ev.event_type in ("BUY", "DIVIDEND_REINVEST", "SWITCH_IN", "SGB_ISSUE", "RSU_VEST"):
+                assert got == acquisition_facts(ev.event_type, ev.detail, ev.amount, ev.fees)
+
+

@@ -1410,11 +1410,25 @@ def statement_balance_adds_nothing(ev: LedgerEvent) -> bool:
     )
 
 
+_SIMPLE_ACQUISITION_EVENTS = frozenset(
+    {
+        "BUY",
+        "DIVIDEND_REINVEST",
+        "SWITCH_IN",
+        "SGB_ISSUE",
+        "RSU_VEST",
+    }
+)
+
+
 def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
     """Whether an acquisition event's cost and purchase date are known."""
-    if ev.event_type not in ACQUISITION_EVENTS:
+    et = ev.event_type
+    if et not in ACQUISITION_EVENTS:
         return KNOWN
-    if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+    if et in _SIMPLE_ACQUISITION_EVENTS and not ev.detail and ev.amount > ZERO:
+        return KNOWN
+    if et == "OPENING_LOT" and ev.statement_units is not None:
         added = abs(ev.quantity)
         if added <= ZERO:
             # A balance that adds nothing is not a purchase: no cost, no date, no cashflow.

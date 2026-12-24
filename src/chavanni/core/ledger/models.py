@@ -321,18 +321,28 @@ class Instrument:
     ter: Decimal | None
     currency: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    _effective_kind: str = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        # Compute effective_kind once per immutable Instrument instead of re-running
+        # ISIN/ETF/FoF classification on every event during large-ledger replays.
+        object.__setattr__(
+            self,
+            "_effective_kind",
+            effective_instrument_kind(
+                kind=self.kind,
+                isin=self.isin,
+                ticker=self.ticker,
+                name=self.name,
+                category=self.category,
+                sub_category=self.sub_category,
+                metadata=self.metadata,
+            ),
+        )
 
     @property
     def effective_kind(self) -> str:
-        return effective_instrument_kind(
-            kind=self.kind,
-            isin=self.isin,
-            ticker=self.ticker,
-            name=self.name,
-            category=self.category,
-            sub_category=self.sub_category,
-            metadata=self.metadata,
-        )
+        return self._effective_kind
 
     @property
     def bucket(self) -> str:

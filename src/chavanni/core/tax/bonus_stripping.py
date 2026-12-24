@@ -946,6 +946,8 @@ def apply_bonus_stripping_day(
     """Apply s.94(8) / s.175(9)-(10) at the end of one replay day (issue #62), and warn on
     statement bonus credits with no saved bonus action (#125)."""
     _ = owner_pan
+    if not day_match_indices and not statement_credits:
+        return []
     inst = ledger.instruments.get(instrument_id)
 
     # Record outgoing bonus-unit transfers whatever the transfer date; whether the instrument is
