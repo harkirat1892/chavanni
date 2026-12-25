@@ -24,7 +24,7 @@ from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import indian_fy, load_ledger
 from chavanni.core.secrets import mask_pan
 from chavanni.core.seed_demo import seed_demo_data
-from chavanni.core.tax.gains import realized_gains
+from chavanni.core.tax.gains import GAINS_DISPLAY_FIGURES, realized_gains
 from chavanni.core.tax.pack import (
     PACK_FILES,
     build_tax_pack,
@@ -331,13 +331,16 @@ def _assert_expected_totals(
     pack_totals: dict[str, dict[str, str]],
     expected: dict[str, object],
     where: str,
+    *,
+    unknown_figures: frozenset[str] = frozenset(),
 ) -> None:
     for key, expected_value in expected.items():
         if key not in _TOTAL_MAP:
             continue
         figure = _TOTAL_MAP[key]
         row = pack_totals[figure]
-        assert row["Amount"] == expected_value, (where, key, row, expected_value)
+        want = "unknown" if figure in unknown_figures else expected_value
+        assert row["Amount"] == want, (where, key, row, want)
 
 
 def test_pack_matches_the_33_tax_examples(tmp_path: Path) -> None:
@@ -349,6 +352,7 @@ def test_pack_matches_the_33_tax_examples(tmp_path: Path) -> None:
             fys = _case_fys(case)
             people = [str(p["pan"]).upper() for p in case["inputs"]["people"]]
             packs: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
+            unknown_by_key: dict[tuple[str, str], frozenset[str]] = {}
             zf_by_key: dict[tuple[str, str], zipfile.ZipFile] = {}
             for fy in fys:
                 for pan in people:
@@ -376,6 +380,13 @@ def test_pack_matches_the_33_tax_examples(tmp_path: Path) -> None:
                     realized = _csv_parts(zf.read("capital_gains.csv").decode("utf-8"))[1]
                     speculative = _csv_parts(zf.read("same_day_trades.csv").decode("utf-8"))[1]
                     left_out = _csv_parts(zf.read("sales_left_out.csv").decode("utf-8"))[1]
+                    # When every sale in a PAN/FY is left out, the pack intentionally blanks
+                    # capital-gains and tax totals to "unknown" instead of "0.00".
+                    unknown_by_key[(pan, fy)] = (
+                        frozenset(GAINS_DISPLAY_FIGURES)
+                        if not realized and left_out
+                        else frozenset()
+                    )
                     for expected_row in expected_for_fy:
                         sale_id = loaded.tx_to_event[str(expected_row["sale"])]
                         units = _plain_unit(Decimal(str(expected_row["units"])))
@@ -471,6 +482,7 @@ def test_pack_matches_the_33_tax_examples(tmp_path: Path) -> None:
                         packs[(people[0], first_fy)],
                         flat,
                         f"{case['id']} totals",
+                        unknown_figures=unknown_by_key[(people[0], first_fy)],
                     )
             if "by_pan" in expected_totals:
                 for pan, entry in expected_totals["by_pan"].items():
@@ -478,6 +490,7 @@ def test_pack_matches_the_33_tax_examples(tmp_path: Path) -> None:
                         packs[(pan, fys[0])],
                         entry,
                         f"{case['id']} by_pan {pan}",
+                        unknown_figures=unknown_by_key[(pan, fys[0])],
                     )
             if "by_financial_year" in expected_totals:
                 for fy, entry in expected_totals["by_financial_year"].items():
@@ -485,6 +498,7 @@ def test_pack_matches_the_33_tax_examples(tmp_path: Path) -> None:
                         packs[(people[0], fy)],
                         entry,
                         f"{case['id']} by_financial_year {fy}",
+                        unknown_figures=unknown_by_key[(people[0], fy)],
                     )
         finally:
             loaded.conn.close()
