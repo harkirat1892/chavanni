@@ -356,3 +356,37 @@ def test_waiting_for_another_plugin_is_not_counted_as_running_time() -> None:
     waited_and_ran = time.monotonic() - began
     timer.join()
     assert result.duration_ms <= (waited_and_ran - held) * 1000 + 100
+
+
+def test_wasm_stdin_size_limit_and_output_json_depth_limit() -> None:
+    """Enforce MAX_PLUGIN_STDIN_BYTES (>8 MiB) before spawn and MAX_JSON_DEPTH (>32) on stdout."""
+    # 1. Oversized stdin (>8 MiB) must be rejected before spawning any WASM runtime.
+    oversized_payload = {"blob": "x" * (wasm_runner.MAX_PLUGIN_STDIN_BYTES + 64)}
+    with pytest.raises(WasmSandboxError, match="limit") as exc_in:
+        run_wasm_plugin(
+            plugin_id="big_in",
+            wasm_bytes=b"\x00asm\x01\x00\x00\x00",
+            input_payload=oversized_payload,
+        )
+    assert exc_in.value.error_kind == "input_limit"
+
+    # 2. Deeply nested JSON stdout (> MAX_JSON_DEPTH=32) must be rejected as invalid_output.
+    depth = wasm_runner.MAX_JSON_DEPTH + 2
+    deep_json = ('{"a":' * depth) + "1" + ("}" * depth)
+    deep_escaped = deep_json.replace('"', '\\"')
+    nbytes = len(deep_json.encode("ascii"))
+    wat = f"""
+    (module
+      (import "wasi_snapshot_preview1" "fd_write"
+        (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 100) "{deep_escaped}")
+      (func (export "_start")
+        (i32.store (i32.const 0) (i32.const 100))
+        (i32.store (i32.const 4) (i32.const {nbytes}))
+        (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 16)))))
+    """
+    wasm = _wat_to_wasm_in_subprocess(wat)
+    with pytest.raises(WasmSandboxError, match="depth") as exc_out:
+        run_wasm_plugin(plugin_id="deep_out", wasm_bytes=wasm, input_payload={})
+    assert exc_out.value.error_kind == "invalid_output"

@@ -152,3 +152,93 @@ def test_restore_marks_running_job_rows_finished(tmp_path: Path) -> None:
         assert row["status"] != "running"
         assert row["finished_at"]
         assert "restore" in (row["error"] or "").lower()
+
+
+def test_migration_marker_enospc_cleans_up_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed(db_path)
+    next_ver = schema_after(SCHEMA_VERSION)
+    mig = _migrations_with(
+        tmp_path, {f"{next_ver:03d}_noop.sql": "CREATE TABLE enospc_probe (id INTEGER PRIMARY KEY);\n"}
+    )
+    monkeypatch.setattr(migrate_mod, "MIGRATIONS_DIR", mig)
+    monkeypatch.setattr(migrate_mod, "SCHEMA_VERSION", next_ver)
+
+    orig_write_text = Path.write_text
+
+    def fail_enospc(self: Path, data: str, *args, **kwargs):
+        if self.name.endswith(".fingerprint.tmp"):
+            # Simulate a partial 4-byte write before ENOSPC.
+            orig_write_text(self, data[:4], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return orig_write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_enospc)
+    with pytest.raises(migrate_mod.MigrationError, match="No space left on device"):
+        migrate(db_path)
+
+    pre_dir = db_path.parent / "backups" / "pre-migration"
+    leftover_tmps = list(pre_dir.glob("*.tmp"))
+    assert leftover_tmps == [], f"Partial temp marker leaked on ENOSPC: {leftover_tmps}"
+
+
+def test_populated_early_v11_database_upgrades_cleanly_with_fk_check(tmp_path: Path) -> None:
+    from chavanni.core.db.connect import EARLY_SCHEMA_VERSION
+
+    db_path = tmp_path / "data" / "early_v11.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript((MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8"))
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) "
+            "VALUES ('ABCDE1234F', 'Primary Self', 1, '2026-01-01')"
+        )
+        acc_id = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('broker', 'Zerodha', 'AB1234', 'ABCDE1234F', '2026-01-01')"
+        ).lastrowid
+        inst_id = conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name) "
+            "VALUES ('equity', 'INE040A01034', 'HDFCBANK', 'NSE', 'HDFC Bank Ltd')"
+        ).lastrowid
+        imp_id = conn.execute(
+            "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at) "
+            "VALUES ('deadbeef', 'tradebook.csv', 'zerodha-v1', 'zerodha_tradebook', '2026-01-02')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events "
+            "(event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, "
+            "source_kind, import_file_id, dedup_key, created_at) "
+            "VALUES ('BUY', ?, ?, '2025-06-15', '10', '1500', '15000', '15', "
+            "'zerodha_tradebook', ?, 'dk1', '2026-01-02')",
+            (acc_id, inst_id, imp_id),
+        )
+        conn.execute(
+            "INSERT INTO mcp_tokens (label, token_prefix, token_hash, created_at) "
+            "VALUES ('Read token', 'chv_abc', 'hash123456', '2026-01-02')"
+        )
+        conn.execute(f"PRAGMA user_version = {EARLY_SCHEMA_VERSION}")
+        conn.commit()
+    finally:
+        conn.close()
+
+    reached = migrate(db_path)
+    assert reached == SCHEMA_VERSION
+
+    conn = connect_rw(db_path)
+    try:
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM accounts").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM instruments").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == 1
+        tok = conn.execute("SELECT label, token_hash FROM mcp_tokens").fetchone()
+        assert tok["label"] == "Read token" and tok["token_hash"] == "hash123456"
+    finally:
+        conn.close()

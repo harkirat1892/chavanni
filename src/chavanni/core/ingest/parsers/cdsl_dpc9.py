@@ -16,6 +16,7 @@ from chavanni.core.ingest.accounts import (
     account_key,
     normalize_demat_account,
 )
+from chavanni.core.ingest.file_guidance import decode_csv_text, decode_statement_text
 from chavanni.core.ingest.models import (
     ParsedAccount,
     ParsedEvent,
@@ -297,7 +298,7 @@ def _parse_dpc9_positional_fields(
 
 def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi DPC9 line-typed (~-separated) statement text."""
-    text = data.decode("utf-8-sig", errors="replace")
+    text = decode_statement_text(data, "CDSL DPC9 file")
     cur_bo_id = normalize_demat_account("CDSL-DEMAT")
     cur_stmt_date = today_ist()
     cur_isin: str | None = None
@@ -780,7 +781,7 @@ def _iso_sot_narration(
 
 def parse_cdsl_csv(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi/Easiest UDiFF Transaction-cum-Holding CSV (SOT + SOH sections)."""
-    text = data.decode("utf-8-sig", errors="replace")
+    text = decode_statement_text(data, "CDSL CSV file")
     rows = list(csv.reader(io.StringIO(text)))
     open_row = len(rows) if _ends_open(text) else None
     open_number = open_row is not None and not text.endswith('"')
@@ -1265,7 +1266,7 @@ def detect_dpc9(data: bytes, filename: str, source_kind: str | None = None) -> D
         return None
     if filename.lower().endswith(".dpc9"):
         return Detection(NAME_DPC9, "filename ends with .dpc9", 0.8)
-    if data.lstrip(b"\xef\xbb\xbf \t\r\n")[:3] == b"01~":
+    if decode_csv_text(data, max_bytes=256).lstrip(" \t\r\n").startswith("01~"):
         return Detection(NAME_DPC9, "file starts with 01~", 0.8)
     return None
 
@@ -1286,7 +1287,7 @@ def detect_csv(data: bytes, filename: str, source_kind: str | None = None) -> De
         return None
     lower = filename.lower()
     if lower.endswith(".csv") or lower.endswith(".txt"):
-        head = data[:32768].decode("utf-8-sig", errors="replace").lower()
+        head = decode_csv_text(data, max_bytes=32768).lower()
         if _is_cdsl_csv_head(head):
             return Detection(NAME_CSV, "CDSL CSV header found", 0.6)
     return None

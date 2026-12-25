@@ -747,3 +747,96 @@ def test_secret_decryption_failure_is_permanent_sanitized_error(tmp_path):
         assert "decrypted" in str(row["last_error"]).lower()
     finally:
         conn.close()
+
+
+def test_webhook_429_respects_retry_after_and_exhausts_max_attempts(tmp_path, monkeypatch):
+    from chavanni.core import alerts as alerts_mod
+
+    cfg, conn = _make_cfg(tmp_path)
+    try:
+        save_webhook_config(
+            conn,
+            cfg,
+            {
+                "enabled": True,
+                "preset": "discord",
+                "min_severity": "info",
+                "discord_url": "https://discord.com/api/webhooks/12345/abcdefTOKEN",
+            },
+        )
+        ingest_alerts(
+            conn,
+            cfg,
+            [
+                AlertInput(
+                    source=BUILTIN_SOURCE,
+                    dedup_key="rate429",
+                    rule_id="statement_stale",
+                    severity="warning",
+                    title="Rate limit test",
+                    body="Body",
+                )
+            ],
+        )
+        max_attempts = int(
+            conn.execute("SELECT max_attempts FROM alert_deliveries").fetchone()["max_attempts"]
+        )
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(
+        alerts_mod,
+        "safe_request",
+        lambda *_a, **_kw: SafeHttpResponse(
+            status_code=429,
+            headers={"retry-after": "120"},
+            body=b"rate limited",
+        ),
+    )
+
+    # First attempt: 429 is transient, stays pending, and schedules retry using Retry-After.
+    before = datetime.now(UTC)
+    res1 = deliver_due_alerts(cfg)
+    after = datetime.now(UTC)
+    assert res1["retried"] == 1
+    assert res1["failed"] == 0
+    conn = connect_rw(cfg.db_path)
+    try:
+        row = conn.execute(
+            "SELECT status, attempt_count, next_attempt_at, last_error FROM alert_deliveries"
+        ).fetchone()
+        assert row["status"] == "pending"
+        assert int(row["attempt_count"]) == 1
+        assert "429" in str(row["last_error"])
+        scheduled = datetime.fromisoformat(str(row["next_attempt_at"]))
+        assert before + timedelta(seconds=115) <= scheduled <= after + timedelta(seconds=125)
+    finally:
+        conn.close()
+
+    # Drive remaining attempts until max_attempts is exhausted -> permanent failed state.
+    for attempt in range(2, max_attempts + 1):
+        conn = connect_rw(cfg.db_path)
+        try:
+            with write_tx(conn):
+                conn.execute(
+                    "UPDATE alert_deliveries SET next_attempt_at = '2020-01-01T00:00:00+00:00'"
+                )
+        finally:
+            conn.close()
+        res = deliver_due_alerts(cfg)
+        conn = connect_rw(cfg.db_path)
+        try:
+            row = conn.execute(
+                "SELECT status, attempt_count, next_attempt_at, last_error FROM alert_deliveries"
+            ).fetchone()
+            assert int(row["attempt_count"]) == attempt
+            if attempt < max_attempts:
+                assert res["retried"] == 1
+                assert row["status"] == "pending"
+            else:
+                assert res["failed"] == 1
+                assert row["status"] == "failed"
+                assert row["next_attempt_at"] is None
+                assert "429" in str(row["last_error"])
+        finally:
+            conn.close()

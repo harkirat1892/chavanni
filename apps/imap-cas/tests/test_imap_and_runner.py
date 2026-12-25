@@ -557,3 +557,110 @@ def test_a_bad_answer_from_chavanni_is_an_error_of_the_check(answer: str) -> Non
     )
     code = "submit_http_error" if answer == "a page of another site" else "submit_network_error"
     assert result.errors == (code,)
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_submitter_retries_retryable_http_statuses_and_reports_exhaustion(status: int) -> None:
+    from chavanni_imap_cas.submitter import ChavanniSubmitter, SubmitError
+
+    # 1. Transient failure on attempts 1 & 2, success on attempt 3.
+    attempts = 0
+    sleeps: list[float] = []
+
+    def recover_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            return httpx.Response(status)
+        return httpx.Response(200, json={"submission_id": 42, "state": "queued"})
+
+    with ChavanniSubmitter(
+        _cfg(), transport=httpx.MockTransport(recover_handler), sleep_fn=sleeps.append
+    ) as sub:
+        receipt = sub.submit_attachment(
+            filename="cas.pdf",
+            media_type="application/pdf",
+            content=b"%PDF-1.4\n%ok\n",
+            email_dkim_passed=True,
+            email_from_domain="camsonline.com",
+            email_sender_domain=None,
+        )
+    assert receipt.submission_id == 42
+    assert attempts == 3
+    assert sleeps == [1.0, 2.0]
+
+    # 2. All 3 attempts fail -> raises SubmitError with rate_limited for 429 else http_error.
+    fail_attempts = 0
+    fail_sleeps: list[float] = []
+
+    def always_fail(request: httpx.Request) -> httpx.Response:
+        nonlocal fail_attempts
+        fail_attempts += 1
+        return httpx.Response(status)
+
+    expected_code = "submit_rate_limited" if status == 429 else "submit_http_error"
+    with ChavanniSubmitter(
+        _cfg(), transport=httpx.MockTransport(always_fail), sleep_fn=fail_sleeps.append
+    ) as sub:
+        with pytest.raises(SubmitError) as exc_info:
+            sub.submit_attachment(
+                filename="cas.pdf",
+                media_type="application/pdf",
+                content=b"%PDF-1.4\n%fail\n",
+                email_dkim_passed=True,
+                email_from_domain="camsonline.com",
+                email_sender_domain=None,
+            )
+    assert exc_info.value.code == expected_code
+    assert fail_attempts == 3
+    assert fail_sleeps == [1.0, 2.0]
+
+
+def test_imap_attachment_count_cap_and_oversized_attachment_skip() -> None:
+    from email.message import EmailMessage
+
+    priv, txt = _generate_rsa_pair()
+    msg = EmailMessage()
+    msg["From"] = "donotreply@camsonline.com"
+    msg["To"] = "investor@example.com"
+    msg["Subject"] = "CAS Bundle"
+    msg["Date"] = "Fri, 18 Dec 2026 10:00:00 +0530"
+    msg.set_content("Attached statements.")
+    # 1 oversized PDF (> 500 bytes) + 3 valid small PDFs; config caps max_attachments_per_message=2.
+    msg.add_attachment(
+        b"%PDF-1.4\n" + (b"A" * 800),
+        maintype="application",
+        subtype="pdf",
+        filename="too_big.pdf",
+    )
+    for idx in range(1, 4):
+        msg.add_attachment(
+            f"%PDF-1.4\n%small-{idx}\n".encode("ascii"),
+            maintype="application",
+            subtype="pdf",
+            filename=f"cas_{idx}.pdf",
+        )
+    signed = _GMAIL_TWO_DKIM_PASSES + _sign_email(
+        msg.as_bytes(), priv_pem=priv, domain=b"camsonline.com"
+    )
+
+    cfg = replace(_cfg(), max_attachment_bytes=500, max_attachments_per_message=2)
+    app_run_stats: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ext/submit/file":
+            return httpx.Response(200, json={"submission_id": 1, "state": "queued"})
+        app_run_stats.append(json.loads(request.read())["stats"])
+        return httpx.Response(200, json={"recorded": True})
+
+    result = run_once(
+        cfg,
+        imap_factory=lambda *a, **kw: FakeImapClient({"1": signed}),
+        dnsfunc=lambda name, timeout=5.0: txt,
+        transport=httpx.MockTransport(handler),
+        sleep_fn=lambda _: None,
+    )
+    assert result.attachments_found == 2
+    assert result.submitted == 2
+    assert result.skipped_too_large == 1
+    assert app_run_stats and app_run_stats[0]["skipped_too_large"] == 1

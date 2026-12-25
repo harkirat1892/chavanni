@@ -12,6 +12,7 @@ from typing import Any
 import openpyxl
 
 from chavanni.core.ingest.accounts import account_key, broker_external_id
+from chavanni.core.ingest.file_guidance import decode_csv_text, decode_statement_text
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
     MAX_FIELD_CHARS,
@@ -244,7 +245,7 @@ def _rows_from_csv(
     bool,
     list[str],
 ]:
-    text = data.decode("utf-8-sig", errors="replace")
+    text = decode_statement_text(data, "Zerodha tradebook")
     records = read_csv_strict(text, ",", "Zerodha tradebook")
     sections: list[tuple[list[str], list[Any]]] = []
     detected_client_id: str | None = None
@@ -959,7 +960,7 @@ def detect(data: bytes, filename: str, source_kind: str | None = None) -> Detect
     if lower.endswith(".xls"):
         return Detection(NAME, "filename ends with .xls", 0.8)
     if lower.endswith(".csv") or lower.endswith(".txt"):
-        head = data[:32768].decode("utf-8-sig", errors="replace").lower()
+        head = decode_csv_text(data, max_bytes=32768).lower()
         if _is_tradebook_csv_head(head):
             return Detection(NAME, "tradebook CSV header found", 0.6)
     return None

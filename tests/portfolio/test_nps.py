@@ -942,3 +942,69 @@ def test_seed_demo_includes_tier_i_and_tier_ii_nps(tmp_path: Path) -> None:
     gains = client.get(f"/api/gains?fy=2026-27&pan_id={pid}").json()
     assert all(r["kind"] != "nps" for r in gains["rows"])
     assert all(r["kind"] != "nps" for r in gains["incomplete_rows"])
+
+
+def test_nps_nav_feed_uses_safe_egress_and_rejects_tiny_http_200(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chavanni.core.egress import SafeHttpResponse
+    from chavanni.core.feeds import nps as nps_feed
+
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Self', 1, '2026-01-01')",
+                (PRAN_PAN := "ABCDE1234F",),
+            )
+            acc = conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+                "VALUES ('nps', 'Protean', ?, ?, '2026-01-01')",
+                (PRAN, PRAN_PAN),
+            ).lastrowid
+            held = conn.execute(
+                "INSERT INTO instruments (kind, ticker, name, amc, metadata) "
+                "VALUES ('nps', 'SM001003', 'SBI NPS E', 'SBI', ?)",
+                (json.dumps({"scheme_code": "SM001003", "pension_fund_manager": "SBI", "asset_class": "E", "tier": "I"}),),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, source_kind, dedup_key, detail, created_at) "
+                "VALUES ('BUY', ?, ?, '2025-04-10', '10', '20', '200', '0', 'manual', 'nps-egress-1', '{}', '2026-01-01')",
+                (acc, held),
+            )
+        set_app_settings(conn, {"nps_nav_feed_enabled": "true"})
+
+        # 1. Default production path (http=None) must route through safe_request, not raw httpx.Client.
+        calls: list[tuple[str, str, object]] = []
+        good_zip = _nps_zip(
+            ["12/18/2026,PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001003,SBI SCHEME E,61.2500"],
+            name="NAV_File_18122026.out",
+        )
+
+        def fake_safe_request(method: str, url: str, *, headers=None, policy=None, **_kw):
+            calls.append((method, url, policy))
+            return SafeHttpResponse(status_code=200, headers={}, body=good_zip)
+
+        monkeypatch.setattr(nps_feed, "safe_request", fake_safe_request)
+        res = sync_nps_nav(conn, today=date(2026, 12, 18))
+        assert res["prices_upserted"] == 1
+        assert len(calls) == 1
+        assert calls[0][0] == "GET"
+        assert calls[0][1] == NPS_NAV_URL_TEMPLATE.format(date="18122026")
+        assert calls[0][2] == nps_feed.NPS_EGRESS_POLICY
+
+        # 2. A tiny HTTP 200 HTML error/block page must fail immediately as an invalid ZIP,
+        # not silently walk back 8 days and blame "No NPS NAV file was published".
+        seen_urls: list[str] = []
+
+        def tiny_200_request(method: str, url: str, **_kw):
+            seen_urls.append(url)
+            return SafeHttpResponse(status_code=200, headers={}, body=b"<html>Not Found</html>")
+
+        monkeypatch.setattr(nps_feed, "safe_request", tiny_200_request)
+        with pytest.raises(ValueError, match="not a valid ZIP"):
+            sync_nps_nav(conn, today=date(2026, 12, 18))
+        assert len(seen_urls) == 1
+    finally:
+        conn.close()

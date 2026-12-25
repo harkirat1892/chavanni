@@ -266,6 +266,49 @@ def decode_csv_text(raw_bytes: bytes, max_bytes: int | None = None) -> str:
     return data.decode("latin-1", errors="replace")
 
 
+def decode_statement_text(data: bytes, label: str) -> str:
+    """Decode text statements strictly: UTF-8, UTF-16 (with or without BOM), or Windows-1252.
+
+    Unlike `errors="replace"`, this preserves non-ASCII names in Windows-1252 exports and
+    handles UTF-16 exports without silently corrupting text, while raising IngestionError
+    on undecodable binary payloads.
+    """
+    try:
+        return data.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        pass
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return data.decode("utf-16", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise IngestionError(
+                f"{label} is not valid UTF-16 text. Re-export or save it as UTF-8 and try again."
+            ) from exc
+    if b"\x00" in data[:400]:
+        probe = data[:400]
+        even = probe[0:400:2].count(0)
+        odd = probe[1:400:2].count(0)
+        order = ("utf-16-le", "utf-16-be") if odd >= even else ("utf-16-be", "utf-16-le")
+        if len(data) % 2 == 0:
+            for encoding in order:
+                try:
+                    decoded = data.decode(encoding, errors="strict")
+                except UnicodeDecodeError:
+                    continue
+                if "\x00" not in decoded[:200]:
+                    return decoded
+        raise IngestionError(
+            f"{label} is not valid UTF-8 or UTF-16 text. Re-export or save it as UTF-8 and try again."
+        )
+    try:
+        return data.decode("cp1252", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise IngestionError(
+            f"{label} is not valid UTF-8, UTF-16, or Windows-1252 text. "
+            "Re-export or save it as UTF-8 and try again."
+        ) from exc
+
+
 def _decode_csv_head(raw_bytes: bytes) -> str:
     return decode_csv_text(raw_bytes, max_bytes=2 * 1024 * 1024)
 

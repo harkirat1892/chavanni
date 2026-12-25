@@ -1865,3 +1865,59 @@ def test_cdsl_udiff_iso_soh_parser_upgrade_and_legacy_to_iso_dedup(tmp_path: Pat
         assert sum(rep.units_by_acc_inst.values(), Decimal("0")) == Decimal("20")
     finally:
         conn.close()
+
+
+def test_zerodha_and_cdsl_decode_cp1252_utf16_and_reject_invalid_bytes() -> None:
+    from chavanni.core.ingest.models import IngestionError
+    from chavanni.core.ingest.parsers import cdsl_dpc9, zerodha
+
+    # 1. Zerodha CSV in cp1252 preserves non-ASCII characters (e.g. CAFé) without replacement chars.
+    z_csv = (
+        "symbol,isin,trade_date,exchange,segment,series,trade_type,quantity,price,trade_id,order_id\n"
+        "CAFé,INE040A01034,2025-04-10,NSE,EQ,EQ,buy,10,100.00,T1,O1\n"
+    )
+    parsed_z_cp1252 = zerodha.parse_zerodha_tradebook(z_csv.encode("cp1252"), is_xlsx=False)
+    z_insts = list(parsed_z_cp1252.instruments.values())
+    assert any(inst.name == "CAFÉ" or inst.ticker == "CAFÉ" for inst in z_insts)
+    assert all("\ufffd" not in inst.name for inst in z_insts)
+
+    # 2. Zerodha CSV in UTF-16-LE (both with and without BOM) detects and parses cleanly.
+    for enc in ("utf-16", "utf-16-le"):
+        raw_u16 = z_csv.encode(enc)
+        assert zerodha.detect(raw_u16, "tradebook.csv") is not None
+        parsed_z_u16 = zerodha.parse_zerodha_tradebook(raw_u16, is_xlsx=False)
+        assert len(parsed_z_u16.events) == 1
+
+    # 3. CDSL CSV in cp1252 and UTF-16-LE preserves CAFé and detects cleanly.
+    c_csv = (
+        "BO ID,ISIN,Security Description,Txn Date,Debit/Credit,Quantity,Description\n"
+        "1208160099990001,INE040A01034,CAFé COFFEE LTD,2025-12-30,CR,10,Off market gift\n"
+    )
+    parsed_c_cp1252 = cdsl_dpc9.parse_cdsl_csv(c_csv.encode("cp1252"))
+    assert next(iter(parsed_c_cp1252.instruments.values())).name == "CAFé COFFEE LTD"
+    for enc in ("utf-16", "utf-16-le"):
+        raw_c_u16 = c_csv.encode(enc)
+        assert cdsl_dpc9.detect_csv(raw_c_u16, "cdsl.csv") is not None
+        parsed_c_u16 = cdsl_dpc9.parse_cdsl_csv(raw_c_u16)
+        assert next(iter(parsed_c_u16.instruments.values())).name == "CAFé COFFEE LTD"
+
+    # 4. CDSL DPC9 in cp1252 and UTF-16-LE preserves CAFé and detects cleanly.
+    dpc9_text = (
+        "01~1208160099990001~ABCDE1234F~20251230\n"
+        "04~INE040A01034~CAFé COFFEE LTD~10~100.00\n"
+    )
+    parsed_d_cp1252 = cdsl_dpc9.parse_cdsl_dpc9(dpc9_text.encode("cp1252"))
+    assert next(iter(parsed_d_cp1252.instruments.values())).name == "CAFé COFFEE LTD"
+    raw_d_u16 = dpc9_text.encode("utf-16-le")
+    assert cdsl_dpc9.detect_dpc9(raw_d_u16, "stmt.txt") is not None
+    parsed_d_u16 = cdsl_dpc9.parse_cdsl_dpc9(raw_d_u16)
+    assert next(iter(parsed_d_u16.instruments.values())).name == "CAFé COFFEE LTD"
+
+    # 5. Undecodable bytes (0x81 is undefined in cp1252 and invalid UTF-8) raise clear IngestionError.
+    bad_bytes = b"\x81\x8d\x8f\x90\x9d"
+    with pytest.raises(IngestionError, match="UTF-8"):
+        zerodha.parse_zerodha_tradebook(bad_bytes, is_xlsx=False)
+    with pytest.raises(IngestionError, match="UTF-8"):
+        cdsl_dpc9.parse_cdsl_csv(bad_bytes)
+    with pytest.raises(IngestionError, match="UTF-8"):
+        cdsl_dpc9.parse_cdsl_dpc9(bad_bytes)
