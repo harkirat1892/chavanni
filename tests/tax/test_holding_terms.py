@@ -290,3 +290,73 @@ def test_redeemed_opening_balance_is_labelled_through_the_tax_calculation(tmp_pa
     assert [(r.term, r.section, r.tax_rate_pct) for r in rep.rows] == [("STCG", "50AA", None)]
     assert rep.rows[0].rule_note is not None
     assert rep.stcg_slab_gain == Decimal("30000.00")
+
+
+# --- Hardcoded leap-day & month-end holding-period and bonus-stripping vectors (issue #377) ----
+
+LEAP_DAY_ADD_MONTHS = [
+    (date(2023, 2, 28), 12, date(2024, 2, 28)),
+    (date(2024, 2, 29), 12, date(2025, 2, 28)),
+    (date(2024, 2, 29), 24, date(2026, 2, 28)),
+    (date(2024, 5, 31), -3, date(2024, 2, 29)),
+    (date(2024, 5, 31), 9, date(2025, 2, 28)),
+]
+
+
+@pytest.mark.parametrize(("start", "months", "expected"), LEAP_DAY_ADD_MONTHS)
+def test_add_months_leap_day_and_month_end_clamping(
+    start: date, months: int, expected: date
+) -> None:
+    from chavanni.core.clock import add_months
+
+    assert add_months(start, months) == expected
+
+
+LEAP_DAY_HOLDING_VECTORS = [
+    ("2023-02-28-to-2024-02-28-stcg", "equity", "equity_oriented", date(2023, 2, 28), date(2024, 2, 28), "STCG"),
+    ("2023-02-28-to-2024-02-29-ltcg", "equity", "equity_oriented", date(2023, 2, 28), date(2024, 2, 29), "LTCG"),
+    ("2024-02-29-to-2025-02-28-stcg", "equity", "equity_oriented", date(2024, 2, 29), date(2025, 2, 28), "STCG"),
+    ("2024-02-29-to-2025-03-01-ltcg", "equity", "equity_oriented", date(2024, 2, 29), date(2025, 3, 1), "LTCG"),
+    ("2024-02-29-to-2026-02-28-24m-stcg", "mutual_fund", "other", date(2024, 2, 29), date(2026, 2, 28), "STCG"),
+    ("2024-02-29-to-2026-03-01-24m-ltcg", "mutual_fund", "other", date(2024, 2, 29), date(2026, 3, 1), "LTCG"),
+]
+
+
+@pytest.mark.parametrize(
+    ("kind", "basis", "acq", "sell", "expected_term"),
+    [pytest.param(*v[1:], id=v[0]) for v in LEAP_DAY_HOLDING_VECTORS],
+)
+def test_holding_period_leap_day_vectors(
+    kind: str, basis: str, acq: date, sell: date, expected_term: str
+) -> None:
+    assert _classify(kind, basis, acq, sell).term == expected_term
+
+
+def test_bonus_stripping_month_end_leap_day_windows() -> None:
+    from chavanni.core.ledger.engine import CorporateAction
+    from chavanni.core.tax.bonus_stripping import (
+        _buy_window_start,
+        _in_buy_window,
+        _in_sale_window,
+        _sale_window_end,
+    )
+
+    record = date(2024, 5, 31)
+    ca = CorporateAction(
+        id=1,
+        instrument_id=1,
+        action_kind="BONUS",
+        ex_date=date(2024, 5, 30),
+        record_date=record,
+        allotment_date=date(2024, 6, 5),
+        ratio_num=Decimal("1"),
+        ratio_den=Decimal("1"),
+        detail={},
+        source="test",
+    )
+    assert _buy_window_start(record) == date(2024, 2, 29)
+    assert _sale_window_end(record) == date(2025, 2, 28)
+    assert _in_buy_window(date(2024, 2, 29), record, ca) is True
+    assert _in_buy_window(date(2024, 2, 28), record, ca) is False
+    assert _in_sale_window(date(2025, 2, 28), record) is True
+    assert _in_sale_window(date(2025, 3, 1), record) is False

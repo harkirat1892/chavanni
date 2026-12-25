@@ -13,6 +13,7 @@ dividend rules used by the examples.
 from __future__ import annotations
 
 import calendar
+import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -22,6 +23,9 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 HUNDRED = Decimal("100")
 PAISA = Decimal("0.01")
+UNIT_PART = Decimal("1E-18")
+_DEMAT_NUMBER_RE = re.compile(r"^(?:\d{16}|IN\d{14})$")
+_DEMAT_ID_JUNK_RE = re.compile(r"[\s\-_\u2010-\u2015\u2212]+")
 BUDGET_2024 = date(2024, 7, 23)
 SECTION_50AA = date(2023, 4, 1)
 NEW_SPECIFIED_DEFINITION = date(2025, 4, 1)
@@ -129,6 +133,7 @@ class Calculator:
     inputs: dict
     fys: list[str]
     accounts: dict[str, str] = field(default_factory=dict)
+    account_records: dict[str, dict] = field(default_factory=dict)
     instruments: dict[str, dict] = field(default_factory=dict)
     lots: dict[tuple[str, str], deque[Lot]] = field(default_factory=lambda: defaultdict(deque))
     rows: list[dict] = field(default_factory=list)
@@ -148,7 +153,9 @@ class Calculator:
 
     def __post_init__(self) -> None:
         for account in self.inputs.get("accounts", []):
-            self.accounts[str(account["id"])] = str(account["pan"]).upper()
+            acct_id = str(account["id"])
+            self.accounts[acct_id] = str(account["pan"]).upper()
+            self.account_records[acct_id] = account
         for inst in self.inputs.get("instruments", []):
             self.instruments[str(inst["id"])] = inst
         if any(tx.get("instrument") is None for tx in self.inputs.get("transactions", [])):
@@ -174,6 +181,13 @@ class Calculator:
 
     def facts_of(self, inst_key: object) -> dict:
         return (self.instruments.get(inst_key) or {}).get("facts") or {}
+
+    def _account_holds_in_demat(self, account: str) -> bool:
+        acct = self.account_records.get(account)
+        if not acct or str(acct.get("kind", "")).lower() not in ("demat", "broker"):
+            return False
+        norm = _DEMAT_ID_JUNK_RE.sub("", str(acct.get("number") or "")).upper()
+        return bool(_DEMAT_NUMBER_RE.match(norm))
 
     def scheme_basis(self, inst_key: object, on_date: date) -> str:
         kind = self.kind_of(inst_key)
@@ -312,25 +326,36 @@ class Calculator:
             details_issue = facts.get("sgb_issue_date")
             details_maturity = facts.get("sgb_maturity_date")
             series = facts.get("sgb_series")
-            listed = sell_event_type == "SELL" or lot_event_type == "BUY"
+            listed = (
+                sell_event_type == "SELL"
+                or lot_event_type == "BUY"
+                or self._account_holds_in_demat(account)
+            )
             if sell_event_type == "REDEMPTION":
                 if sell_date >= SGB_2026:
                     issue_on = date.fromisoformat(str(details_issue)) if details_issue else None
                     maturity_on = (
                         date.fromisoformat(str(details_maturity)) if details_maturity else None
                     )
-                    if (
-                        lot_event_type == "SGB_ISSUE"
-                        and issue_on is not None
-                        and maturity_on is not None
-                        and sell_date >= maturity_on
-                        and issue_on - timedelta(days=30)
-                        <= (acq_date or lot.acq_date)
-                        <= issue_on + timedelta(days=7)
-                    ):
-                        return self._decision(
-                            "EXEMPT", "EXEMPT", Decimal("0"), acq_date or lot.acq_date, "Verified"
-                        )
+                    if lot_event_type == "SGB_ISSUE":
+                        if issue_on is None or maturity_on is None:
+                            return self._decision(
+                                "UNKNOWN",
+                                None,
+                                None,
+                                acq_date or lot.acq_date,
+                                "Verified",
+                                incomplete=True,
+                            )
+                        if (
+                            sell_date >= maturity_on
+                            and issue_on - timedelta(days=30)
+                            <= (acq_date or lot.acq_date)
+                            <= issue_on + timedelta(days=7)
+                        ):
+                            return self._decision(
+                                "EXEMPT", "EXEMPT", Decimal("0"), acq_date or lot.acq_date, "Verified"
+                            )
                     if not listed:
                         return self._decision(
                             "STCG", "SLAB", None, acq_date or lot.acq_date, "Unverified"
@@ -354,7 +379,7 @@ class Calculator:
                     )
                 months = 12 if listed else 36
                 if sell_date > add_months(acq_date or lot.acq_date, months):
-                    rate = Decimal("10") if listed and sell_date >= date(2018, 4, 1) else Decimal("20")
+                    rate = Decimal("10") if listed else Decimal("20")
                     if sell_date >= BUDGET_2024:
                         rate = Decimal("12.5")
                     return self._decision(
@@ -418,8 +443,23 @@ class Calculator:
         return self._decision("STCG", "SLAB", None, hold_from, evidence)
 
     @staticmethod
-    def _decision(term: str, section: str, rate: Decimal | None, hold_from: date, evidence: str) -> dict:
-        return {"term": term, "section": section, "rate": rate, "hold_from": hold_from, "evidence": evidence}
+    def _decision(
+        term: str,
+        section: str | None,
+        rate: Decimal | None,
+        hold_from: date,
+        evidence: str,
+        *,
+        incomplete: bool = False,
+    ) -> dict:
+        return {
+            "term": term,
+            "section": section,
+            "rate": rate,
+            "hold_from": hold_from,
+            "evidence": evidence,
+            "incomplete": incomplete,
+        }
 
     # ----------------------------------------------------------------------------------------
     # Disposals
@@ -516,18 +556,6 @@ class Calculator:
                 self._add_row(row)
             else:
                 actual_cost = slice_cost
-                cost_of_acq = actual_cost
-                if (
-                    self.kind_of(instrument) != "sgb"
-                    and self.scheme_basis(instrument, sell_date) == "equity_oriented"
-                    and (lot.acq_date < date(2018, 2, 1))
-                    and not (lot.split_date is not None and lot.split_date > GRANDFATHER_CUTOFF)
-                ):
-                    fmv = self.facts_of(instrument).get("fmv_31_jan_2018")
-                    if fmv is not None:
-                        fmv_total = Decimal(str(fmv)) * take
-                        deemed = max(actual_cost, min(fmv_total, slice_gross))
-                        cost_of_acq = deemed
                 decision = self._classify(
                     instrument=instrument,
                     account=account,
@@ -543,6 +571,32 @@ class Calculator:
                     sale_fees=slice_fee,
                     tx=tx,
                 )
+                if decision.get("incomplete"):
+                    row = self._incomplete_row(
+                        tx=tx,
+                        units=take,
+                        sale_amount=slice_gross - slice_fee,
+                        acquisition_date=lot.acq_date,
+                        bought_by=lot.bought_by,
+                        evidence=decision["evidence"],
+                        decision=None,
+                        cost=actual_cost,
+                    )
+                    self._add_row(row)
+                    remaining_units -= take
+                    continue
+                cost_of_acq = actual_cost
+                # 31-Jan-2018 grandfathering (s.55(2)(ac)) applies only to s.112A LTCG from FY 2018-19.
+                if (
+                    decision["section"] == "112A"
+                    and (lot.acq_date <= GRANDFATHER_CUTOFF)
+                    and not (lot.split_date is not None and lot.split_date > GRANDFATHER_CUTOFF)
+                ):
+                    fmv = self.facts_of(instrument).get("fmv_31_jan_2018")
+                    if fmv is not None:
+                        fmv_total = Decimal(str(fmv)) * take
+                        deemed = max(actual_cost, min(fmv_total, slice_gross))
+                        cost_of_acq = deemed
                 sale_q = money(slice_gross)
                 fee_q = money(slice_fee)
                 cost_q = money(cost_of_acq)
@@ -609,6 +663,7 @@ class Calculator:
     def _incomplete_row(
         self, *, tx: dict, units: Decimal, sale_amount: Decimal, acquisition_date: date | None,
         bought_by: str | None, evidence: str | None, decision: dict | None = None,
+        cost: Decimal | None = None,
     ) -> dict:
         return {
             "sale": str(tx["id"]),
@@ -618,7 +673,7 @@ class Calculator:
             "term": decision["term"] if decision else "UNKNOWN",
             "section": decision["section"] if decision else None,
             "sale_amount": money_text(sale_amount),
-            "cost": None,
+            "cost": money_text(cost) if cost is not None else None,
             "gain": None,
             "rate_percent": rate_text(decision["rate"]) if decision else None,
             "evidence": evidence,
@@ -816,15 +871,44 @@ class Calculator:
         num, den = Decimal(num_s), Decimal(den_s)
         old = str(ca["instrument"])
         new = str(ca.get("resulting_instrument"))
+        target_kind = self.kind_of(new)
         for (account, inst), queue in list(self.lots.items()):
             if inst != old:
                 continue
-            for lot in list(queue):
+            eligible = [lot for lot in list(queue) if lot.acq_date < ex_date and lot.units > ZERO]
+            if not eligible or den <= ZERO or num <= ZERO:
+                continue
+            total_old = sum((lot.units for lot in eligible), ZERO)
+            with localcontext() as ctx:
+                ctx.prec = 60
+                exact = total_old * num / den
+                credited = (
+                    exact.to_integral_value(rounding=ROUND_FLOOR)
+                    if target_kind in ("equity", "etf")
+                    else exact
+                )
+            for lot in eligible:
                 self._remove_lot(account, old, lot)
-                lot.instrument = new
-                lot.units = lot.units * num / den
-                lot.queue_date = max(lot.queue_date, ex_date) if False else lot.queue_date
-                self._append_lot(lot)
+            if credited <= ZERO:
+                continue
+            ordered = sorted(
+                eligible, key=lambda lot: (lot.queue_date, lot.acq_date, lot.bought_by or "")
+            )
+            with localcontext() as ctx:
+                ctx.prec = 60
+                left = credited
+                for idx, lot in enumerate(ordered):
+                    if idx == len(ordered) - 1:
+                        part = left
+                    else:
+                        part = (credited * lot.units / total_old).quantize(
+                            UNIT_PART, rounding=ROUND_FLOOR
+                        )
+                        left -= part
+                    lot.instrument = new
+                    lot.units = part
+                    lot.queue_date = ex_date
+                    self._append_lot(lot)
 
     def _apply_demerger(self, ca: dict) -> None:
         ex_date = date.fromisoformat(str(ca["ex_date"]))
@@ -832,37 +916,62 @@ class Calculator:
         num, den = Decimal(num_s), Decimal(den_s)
         old = str(ca["instrument"])
         new = str(ca.get("resulting_instrument"))
+        target_kind = self.kind_of(new)
         share = Decimal(str(ca.get("cost_share_percent") or "0")) / HUNDRED
         for (account, inst), queue in list(self.lots.items()):
             if inst != old:
                 continue
-            for lot in list(queue):
-                if lot.acq_date >= ex_date:
-                    continue
-                new_units = lot.units * num / den
-                new_cost = money(lot.cost * share)
-                new_adj = money(lot.bonus_adjustment * share)
-                new_lot = Lot(
-                    account=account,
-                    instrument=new,
-                    units=new_units,
-                    cost=new_cost,
-                    acq_date=lot.acq_date,
-                    queue_date=lot.queue_date,
-                    bought_by=lot.bought_by,
-                    acquired_known=lot.acquired_known,
-                    cost_known=lot.cost_known,
-                    event_type="DEMERGER",
-                    split_date=lot.split_date,
-                    bonus_action_id=lot.bonus_action_id,
-                    bonus_adjustment=new_adj,
-                    unverified_transfer=lot.unverified_transfer,
-                    bonus_affected=lot.bonus_affected,
-                    sgb_primary=lot.sgb_primary,
+            eligible = [lot for lot in list(queue) if lot.acq_date < ex_date and lot.units > ZERO]
+            if not eligible or den <= ZERO or num <= ZERO:
+                continue
+            total_old = sum((lot.units for lot in eligible), ZERO)
+            with localcontext() as ctx:
+                ctx.prec = 60
+                exact = total_old * num / den
+                credited = (
+                    exact.to_integral_value(rounding=ROUND_FLOOR)
+                    if target_kind in ("equity", "etf")
+                    else exact
                 )
-                lot.cost -= new_cost
-                lot.bonus_adjustment -= new_adj
-                self._append_lot(new_lot)
+            if credited <= ZERO:
+                continue
+            ordered = sorted(
+                eligible, key=lambda lot: (lot.queue_date, lot.acq_date, lot.bought_by or "")
+            )
+            with localcontext() as ctx:
+                ctx.prec = 60
+                left = credited
+                for idx, lot in enumerate(ordered):
+                    if idx == len(ordered) - 1:
+                        new_units = left
+                    else:
+                        new_units = (credited * lot.units / total_old).quantize(
+                            UNIT_PART, rounding=ROUND_FLOOR
+                        )
+                        left -= new_units
+                    new_cost = money(lot.cost * share)
+                    new_adj = money(lot.bonus_adjustment * share)
+                    new_lot = Lot(
+                        account=account,
+                        instrument=new,
+                        units=new_units,
+                        cost=new_cost,
+                        acq_date=lot.acq_date,
+                        queue_date=ex_date,
+                        bought_by=lot.bought_by,
+                        acquired_known=lot.acquired_known,
+                        cost_known=lot.cost_known,
+                        event_type="DEMERGER",
+                        split_date=lot.split_date,
+                        bonus_action_id=lot.bonus_action_id,
+                        bonus_adjustment=new_adj,
+                        unverified_transfer=lot.unverified_transfer,
+                        bonus_affected=lot.bonus_affected,
+                        sgb_primary=lot.sgb_primary,
+                    )
+                    lot.cost -= new_cost
+                    lot.bonus_adjustment -= new_adj
+                    self._append_lot(new_lot)
 
     # ----------------------------------------------------------------------------------------
     # Bonus stripping at the end of a sale day
@@ -901,14 +1010,14 @@ class Calculator:
                     continue
                 if info["instrument"] != instrument or info["sell_date"] != day:
                     continue
-                if kind in ("equity", "etf") and day < date(2022, 4, 1):
+                if kind == "equity" and day < date(2022, 4, 1):
                     continue
                 lot: Lot = info["lot"]
                 if lot.bonus_action_id is not None:
                     continue
                 if day <= record or day > window_end:
                     continue
-                if not (window_start <= lot.acq_date <= record):
+                if not (window_start <= lot.acq_date < record and lot.acq_date < action.ex_date):
                     continue
                 gain = Decimal(str(info["row"]["gain"]))
                 if gain >= ZERO:
@@ -1292,15 +1401,41 @@ def _income_calculation(inputs: dict, fys: list[str]) -> tuple[dict[str, Decimal
             if d >= date(2020, 4, 1):
                 per_fy[fy]["taxable_dividend"] += amt
             else:
-                domestic = facts.get("payer") == "domestic_company" or inst_kind(tx) == "equity"
-                if not domestic:
-                    per_fy[fy]["taxable_dividend"] += amt
+                inst = instruments.get(str(tx.get("instrument"))) or {}
+                isin = str(inst.get("isin") or "").strip().upper()
+                kind = inst_kind(tx)
+                payer = facts.get("payer")
+                is_foreign = payer == "foreign" or (bool(isin) and not isin.startswith("IN"))
+                is_indian_fund = (
+                    not is_foreign
+                    and (
+                        payer == "indian_fund"
+                        or isin.startswith("INF")
+                        or kind in ("mutual_fund", "etf")
+                    )
+                )
+                is_indian_company = (
+                    not is_foreign
+                    and not is_indian_fund
+                    and (
+                        payer == "domestic_company"
+                        or (kind == "equity" and (not isin or isin.startswith(("INE", "IN9"))))
+                    )
+                )
+                if is_indian_fund:
+                    # MF / ETF IDCW before 1 Apr 2020 was wholly exempt under s.10(35).
+                    per_fy[fy]["exempt_dividend"] += amt
+                elif is_indian_company:
+                    if d >= date(2016, 4, 1):
+                        remaining = max(ZERO, Decimal("1000000") - used)
+                        exempt_part = min(amt, remaining)
+                        used += exempt_part
+                        per_fy[fy]["exempt_dividend"] += exempt_part
+                        per_fy[fy]["taxable_dividend"] += amt - exempt_part
+                    else:
+                        per_fy[fy]["exempt_dividend"] += amt
                 else:
-                    remaining = max(ZERO, Decimal("1000000") - used)
-                    exempt_part = min(amt, remaining)
-                    used += exempt_part
-                    per_fy[fy]["exempt_dividend"] += exempt_part
-                    per_fy[fy]["taxable_dividend"] += amt - exempt_part
+                    per_fy[fy]["taxable_dividend"] += amt
 
     # EPF: contributions and interest, per PAN.
     epf_txs = [

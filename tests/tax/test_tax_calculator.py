@@ -77,7 +77,13 @@ def _rand_money(rng: random.Random, low: int, high: int) -> str:
 
 
 def _sale_dates(rng: random.Random, fy: str) -> list[str]:
-    if fy == "2024-25":
+    if fy == "2018-19":
+        choices = ["2018-05-15", "2018-09-10", "2018-12-20", "2019-02-15"]
+    elif fy == "2022-23":
+        choices = ["2022-06-10", "2022-10-15", "2023-01-20", "2023-03-10"]
+    elif fy == "2023-24":
+        choices = ["2023-06-15", "2023-10-10", "2024-01-15", "2024-03-20"]
+    elif fy == "2024-25":
         choices = [
             "2024-07-22",
             "2024-07-23",
@@ -282,8 +288,267 @@ def _make_moved_gold_case(seed: int) -> dict:
     }
 
 
+def _make_multi_instrument_pan_case(seed: int) -> dict:
+    """Two PANs and multiple instruments with cross-section gains and losses."""
+    rng = random.Random(seed)
+    pan_a, pan_b = "ABCDE1234F", "FGHIJ5678K"
+    fy = rng.choice(["2022-23", "2023-24", "2024-25", "2025-26"])
+    fy_start = int(fy.split("-")[0])
+    sale_d1 = date(fy_start, 8, 15).isoformat()
+    sale_d2 = date(fy_start, 11, 20).isoformat()
+    eq_buy_lt = date(fy_start - 2, 5, 10).isoformat()
+    eq_buy_st = date(fy_start, 4, 10).isoformat()
+    gold_buy = date(fy_start - 4, 3, 10).isoformat()
+    u1, u2, u3 = Decimal(rng.randint(20, 80)), Decimal(rng.randint(20, 80)), Decimal(rng.randint(15, 60))
+    p1 = Decimal(_rand_money(rng, 200, 600))
+    p2 = Decimal(_rand_money(rng, 200, 600))
+    p3 = Decimal(_rand_money(rng, 400, 900))
+    # Mix gains and losses across 112A, 111A and 112 so set-off and per-PAN exemption are exercised.
+    s1_mult = Decimal("1.45") if seed % 2 == 0 else Decimal("0.70")
+    s2_mult = Decimal("0.75") if seed % 2 == 0 else Decimal("1.35")
+    s3_mult = Decimal("1.40") if seed % 3 != 0 else Decimal("0.80")
+    return {
+        "id": f"random-multi-{seed}",
+        "title": f"Random multi-instrument multi-PAN {seed}",
+        "rules": ["section-112a-exemption", "capital-loss-set-off"],
+        "financial_year": fy,
+        "inputs": {
+            "people": [
+                {"pan": pan_a, "name": "Person A"},
+                {"pan": pan_b, "name": "Person B"},
+            ],
+            "accounts": [
+                {"id": "demat_a", "pan": pan_a, "kind": "demat", "institution": "CDSL", "number": "1201"},
+                {"id": "folio_a", "pan": pan_a, "kind": "mf_folio", "institution": "Example AMC", "number": "3001"},
+                {"id": "demat_b", "pan": pan_b, "kind": "demat", "institution": "NSDL", "number": "1202"},
+            ],
+            "instruments": [
+                {
+                    "id": "EQ1",
+                    "kind": "equity",
+                    "name": f"Multi Equity {seed} Ltd",
+                    "isin": f"INE{seed % 10000:04d}01011",
+                    "facts": {"listed": True},
+                },
+                {
+                    "id": "GOLDFOF",
+                    "kind": "mutual_fund",
+                    "name": f"Multi Gold Fund {seed}",
+                    "isin": f"INF{seed % 10000:04d}01012",
+                    "facts": {"listed": False, "fund_class": "other", "amfi_category": "FoF Domestic"},
+                },
+            ],
+            "transactions": [
+                {
+                    "id": "a_b1",
+                    "date": eq_buy_lt,
+                    "account": "demat_a",
+                    "instrument": "EQ1",
+                    "type": "BUY",
+                    "units": str(u1),
+                    "amount": f"{u1 * p1:.2f}",
+                    "charges": "10.00",
+                    "stt": "5.00",
+                    "facts": {},
+                },
+                {
+                    "id": "a_b2",
+                    "date": eq_buy_st,
+                    "account": "demat_a",
+                    "instrument": "EQ1",
+                    "type": "BUY",
+                    "units": str(u2),
+                    "amount": f"{u2 * p2:.2f}",
+                    "charges": "10.00",
+                    "stt": "5.00",
+                    "facts": {},
+                },
+                {
+                    "id": "a_s1",
+                    "date": sale_d1,
+                    "account": "demat_a",
+                    "instrument": "EQ1",
+                    "type": "SELL",
+                    "units": str(u1 + u2 // 2),
+                    "amount": f"{(u1 + u2 // 2) * p1 * s1_mult:.2f}",
+                    "charges": "15.00",
+                    "stt": "5.00",
+                    "facts": {},
+                },
+                {
+                    "id": "a_g1",
+                    "date": gold_buy,
+                    "account": "folio_a",
+                    "instrument": "GOLDFOF",
+                    "type": "BUY",
+                    "units": str(u3),
+                    "amount": f"{u3 * p3:.2f}",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "a_gs1",
+                    "date": sale_d2,
+                    "account": "folio_a",
+                    "instrument": "GOLDFOF",
+                    "type": "REDEMPTION",
+                    "units": str(u3),
+                    "amount": f"{u3 * p3 * s3_mult:.2f}",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "b_b1",
+                    "date": eq_buy_lt,
+                    "account": "demat_b",
+                    "instrument": "EQ1",
+                    "type": "BUY",
+                    "units": str(u1),
+                    "amount": f"{u1 * p2:.2f}",
+                    "charges": "10.00",
+                    "stt": "5.00",
+                    "facts": {},
+                },
+                {
+                    "id": "b_s1",
+                    "date": sale_d1,
+                    "account": "demat_b",
+                    "instrument": "EQ1",
+                    "type": "SELL",
+                    "units": str(u1),
+                    "amount": f"{u1 * p2 * s2_mult:.2f}",
+                    "charges": "10.00",
+                    "stt": "5.00",
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+
+
+def _make_merger_demerger_case(seed: int) -> dict:
+    """Equity merger or demerger (including fractional whole-share rounding ratios)."""
+    rng = random.Random(seed)
+    pan = "ABCDE1234F"
+    is_merger = seed % 2 == 0
+    units_1 = Decimal(rng.randint(25, 100))
+    units_2 = Decimal(rng.randint(25, 100))
+    total_units = units_1 + units_2
+    ratio = rng.choice(["1:1", "1:2", "1:3", "2:3"])
+    num, den = (Decimal(x) for x in ratio.split(":"))
+    credited = (total_units * num / den).to_integral_value(rounding=ROUND_FLOOR)
+    p1 = Decimal(_rand_money(rng, 100, 400))
+    p2 = Decimal(_rand_money(rng, 100, 400))
+    sale_p = Decimal(_rand_money(rng, 150, 700))
+    sell_new = Decimal(rng.randint(1, int(credited)))
+    txs: list[dict] = [
+        {
+            "id": "b1",
+            "date": "2022-05-10",
+            "account": "demat",
+            "instrument": "OLDCO",
+            "type": "BUY",
+            "units": str(units_1),
+            "amount": f"{units_1 * p1:.2f}",
+            "charges": "10.00",
+            "stt": "5.00",
+            "facts": {},
+        },
+        {
+            "id": "b2",
+            "date": "2023-08-15",
+            "account": "demat",
+            "instrument": "OLDCO",
+            "type": "BUY",
+            "units": str(units_2),
+            "amount": f"{units_2 * p2:.2f}",
+            "charges": "10.00",
+            "stt": "5.00",
+            "facts": {},
+        },
+        {
+            "id": "s1",
+            "date": "2025-07-10",
+            "account": "demat",
+            "instrument": "NEWCO",
+            "type": "SELL",
+            "units": str(sell_new),
+            "amount": f"{sell_new * sale_p:.2f}",
+            "charges": "15.00",
+            "stt": "5.00",
+            "facts": {},
+        },
+    ]
+    if not is_merger:
+        sell_old = Decimal(rng.randint(1, int(total_units)))
+        txs.append(
+            {
+                "id": "s2",
+                "date": "2025-09-10",
+                "account": "demat",
+                "instrument": "OLDCO",
+                "type": "SELL",
+                "units": str(sell_old),
+                "amount": f"{sell_old * sale_p:.2f}",
+                "charges": "15.00",
+                "stt": "5.00",
+                "facts": {},
+            }
+        )
+    action = {
+        "id": "c1",
+        "instrument": "OLDCO",
+        "kind": "MERGER" if is_merger else "DEMERGER",
+        "ex_date": "2024-06-15",
+        "record_date": None,
+        "allotment_date": None,
+        "ratio": ratio,
+        "resulting_instrument": "NEWCO",
+        "cost_share_percent": None if is_merger else str(rng.choice([25, 30, 40])),
+    }
+    return {
+        "id": f"random-{'merger' if is_merger else 'demerger'}-{seed}",
+        "title": f"Random {'merger' if is_merger else 'demerger'} {seed}",
+        "rules": ["corporate-actions-and-transfers", "holding-periods"],
+        "financial_year": "2025-26",
+        "inputs": {
+            "people": [{"pan": pan, "name": "Random Person"}],
+            "accounts": [
+                {"id": "demat", "pan": pan, "kind": "demat", "institution": "CDSL", "number": "1201"}
+            ],
+            "instruments": [
+                {
+                    "id": "OLDCO",
+                    "kind": "equity",
+                    "name": f"Old Corp {seed} Ltd",
+                    "isin": f"INE{seed % 10000:04d}01021",
+                    "facts": {"listed": True},
+                },
+                {
+                    "id": "NEWCO",
+                    "kind": "equity",
+                    "name": f"New Corp {seed} Ltd",
+                    "isin": f"INE{seed % 10000:04d}01022",
+                    "facts": {"listed": True},
+                },
+            ],
+            "transactions": txs,
+            "corporate_actions": [action],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+
+
 def make_random_case(seed: int) -> dict:
     """A valid equity/fund portfolio with FIFO lots, rates, losses and sometimes an action."""
+    if seed % 7 == 3:
+        return _make_multi_instrument_pan_case(seed)
+    if seed % 7 == 4:
+        return _make_merger_demerger_case(seed)
     if seed % 7 == 5:
         return _make_undated_case(seed)
     if seed % 7 == 6:
@@ -316,14 +581,15 @@ def make_random_case(seed: int) -> dict:
         "isin": f"INE{seed % 10000:04d}01010" if kind != "mutual_fund" else f"INF{seed % 10000:04d}01010",
         "facts": facts,
     }
-    fy = rng.choice(["2024-25", "2025-26", "2026-27"])
+    fy = rng.choice(["2018-19", "2022-23", "2023-24", "2024-25", "2025-26", "2026-27"])
     sales_dates = _sale_dates(rng, fy)
+    fy_start = int(fy.split("-")[0])
     # Buys are before the sales, some before 1 Feb 2018 so the 31-Jan-2018 value can apply.
     buy_dates: list[str] = []
-    if rng.random() < 0.25:
+    if rng.random() < 0.25 or fy == "2018-19":
         buy_dates.append("2017-06-01")
-    early_start = date(2021, 1, 10)
-    early_end = date(2024, 3, 31)
+    early_start = date(max(2016, fy_start - 3), 1, 10)
+    early_end = date(fy_start, 3, 31)
     span = (early_end - early_start).days
     for _ in range(rng.randint(2, 4)):
         buy_dates.append((early_start + timedelta(days=rng.randint(0, span))).isoformat())
@@ -629,24 +895,26 @@ def test_random_rows_add_up_to_totals_and_calculator(tmp_path: Path) -> None:
         case = make_random_case(seed)
         loaded = load_case(case, tmp_path / f"seed_{seed}")
         try:
-            rep = realized_gains(
-                loaded.ledger, case["financial_year"], "ABCDE1234F", replay=loaded.replay
-            )
-            section_sums = {
-                "112A": Decimal("0"),
-                "111A": Decimal("0"),
-                "112": Decimal("0"),
-                "SLAB": Decimal("0"),
-            }
-            for row in rep.rows:
-                key = "SLAB" if row.section in ("SLAB", "50AA") else row.section
-                section_sums[key] += row.gain
-            assert section_sums["112A"] == rep.ltcg_112a_gain, seed
-            assert section_sums["111A"] == rep.stcg_111a_gain, seed
-            assert section_sums["112"] == rep.ltcg_112_gain, seed
-            assert section_sums["SLAB"] == rep.stcg_slab_gain, seed
-            assert sum((r.gain for r in rep.speculative_rows), Decimal("0")) == rep.speculative_gain, seed
-            assert rep.ltcg_112a_exemption_used <= rep.ltcg_112a_exemption_limit, seed
+            for person in case["inputs"]["people"]:
+                pan = str(person["pan"]).upper()
+                rep = realized_gains(
+                    loaded.ledger, case["financial_year"], pan, replay=loaded.replay
+                )
+                section_sums = {
+                    "112A": Decimal("0"),
+                    "111A": Decimal("0"),
+                    "112": Decimal("0"),
+                    "SLAB": Decimal("0"),
+                }
+                for row in rep.rows:
+                    key = "SLAB" if row.section in ("SLAB", "50AA") else row.section
+                    section_sums[key] += row.gain
+                assert section_sums["112A"] == rep.ltcg_112a_gain, (seed, pan)
+                assert section_sums["111A"] == rep.stcg_111a_gain, (seed, pan)
+                assert section_sums["112"] == rep.ltcg_112_gain, (seed, pan)
+                assert section_sums["SLAB"] == rep.stcg_slab_gain, (seed, pan)
+                assert sum((r.gain for r in rep.speculative_rows), Decimal("0")) == rep.speculative_gain, (seed, pan)
+                assert rep.ltcg_112a_exemption_used <= rep.ltcg_112a_exemption_limit, (seed, pan)
             calc = calculate(case["inputs"], case["financial_year"])
             calc_sections = {
                 "112A": Decimal("0"),
@@ -790,3 +1058,549 @@ def test_money_rounds_exact_half_paisa_up_on_both_sides() -> None:
     assert money(Decimal("7.675")) == Decimal("7.68")
     assert money(Decimal("-7.675")) == Decimal("-7.68")
     assert money(Decimal("10111.565")) == Decimal("10111.57")
+
+
+# ----------------------------------------------------------------------------------------------
+# Side-by-side regressions for the 8 latent oracle bugs (issue #377)
+# ----------------------------------------------------------------------------------------------
+
+
+def _assert_oracle_matches_app(
+    case: dict,
+    tmp_path: Path,
+    *,
+    totals_keys: list[str] = TOTAL_KEYS,
+) -> tuple[dict, dict]:
+    calc = calculate(case["inputs"], case["financial_year"])
+    observed = observe_app(case, tmp_path / case["id"], totals_keys=totals_keys)
+    row_diff = _rows_diff(case["id"], calc["rows"], observed["rows"])
+    assert row_diff is None, row_diff
+    expected_totals = {k: calc["totals"][k] for k in totals_keys}
+    actual_totals = _canonical_totals(observed["totals"], expected_totals)
+    total_diff = _totals_diff(case["id"], expected_totals, actual_totals)
+    assert total_diff is None, total_diff
+    return calc, observed
+
+
+def test_grandfathering_does_not_apply_to_stcg_or_fy_2017_18(tmp_path: Path) -> None:
+    stcg_case = {
+        "id": "bug1-stcg-no-grandfathering",
+        "title": "STCG sale in FY 2018-19 does not use 31-Jan-2018 FMV",
+        "rules": ["grandfathering-31-jan-2018"],
+        "financial_year": "2018-19",
+        "inputs": {
+            "people": [{"pan": "ABCDE1234F", "name": "Test Person"}],
+            "accounts": [
+                {"id": "demat", "pan": "ABCDE1234F", "kind": "demat", "institution": "CDSL", "number": "1201"}
+            ],
+            "instruments": [
+                {
+                    "id": "GFSTCG",
+                    "kind": "equity",
+                    "name": "Grandfather STCG Ltd",
+                    "isin": "INE000A01091",
+                    "facts": {"listed": True, "fmv_31_jan_2018": "1500.00"},
+                }
+            ],
+            "transactions": [
+                {
+                    "id": "t1",
+                    "date": "2017-06-01",
+                    "account": "demat",
+                    "instrument": "GFSTCG",
+                    "type": "BUY",
+                    "units": "100",
+                    "amount": "100000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t2",
+                    "date": "2018-04-10",
+                    "account": "demat",
+                    "instrument": "GFSTCG",
+                    "type": "SELL",
+                    "units": "100",
+                    "amount": "300000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+    calc, _ = _assert_oracle_matches_app(stcg_case, tmp_path)
+    assert calc["rows"][0]["term"] == "STCG"
+    assert calc["rows"][0]["cost"] == "100000.00"
+    assert calc["totals"]["estimated_tax"] == "30000.00"
+
+    fy1718_case = {
+        **stcg_case,
+        "id": "bug1-fy1718-no-grandfathering",
+        "financial_year": "2017-18",
+        "inputs": {
+            **stcg_case["inputs"],
+            "transactions": [
+                {**stcg_case["inputs"]["transactions"][0], "date": "2016-01-01"},
+                {**stcg_case["inputs"]["transactions"][1], "date": "2018-03-15"},
+            ],
+        },
+    }
+    calc_1718 = calculate(fy1718_case["inputs"], fy1718_case["financial_year"])
+    assert calc_1718["rows"][0]["term"] == "EXEMPT"
+    assert calc_1718["rows"][0]["cost"] == "100000.00"
+
+
+def test_demat_sgb_issue_early_redemption_and_pre_2018_cap_and_missing_maturity(tmp_path: Path) -> None:
+    demat_early = {
+        "id": "bug2-demat-sgb-early-redemption",
+        "title": "Primary SGB in CDSL demat redeemed early is listed LTCG s.112",
+        "rules": ["sgb-redemption-exemption"],
+        "financial_year": "2026-27",
+        "inputs": {
+            "people": [{"pan": "ABCDE1234F", "name": "Test Person"}],
+            "accounts": [
+                {
+                    "id": "demat",
+                    "pan": "ABCDE1234F",
+                    "kind": "demat",
+                    "institution": "CDSL",
+                    "number": "1208160012345678",
+                }
+            ],
+            "instruments": [
+                {
+                    "id": "SGB2021",
+                    "kind": "sgb",
+                    "name": "SGB 2021-22 Series I",
+                    "isin": "IN0020210012",
+                    "facts": {
+                        "sgb_series": "2021-22 Series I",
+                        "sgb_issue_date": "2021-05-25",
+                        "sgb_maturity_date": "2029-05-25",
+                    },
+                }
+            ],
+            "transactions": [
+                {
+                    "id": "t1",
+                    "date": "2021-05-25",
+                    "account": "demat",
+                    "instrument": "SGB2021",
+                    "type": "SGB_ISSUE",
+                    "units": "10",
+                    "amount": "47770.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t2",
+                    "date": "2026-06-01",
+                    "account": "demat",
+                    "instrument": "SGB2021",
+                    "type": "SGB_PREMATURE",
+                    "units": "10",
+                    "amount": "75000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+    calc, _ = _assert_oracle_matches_app(demat_early, tmp_path)
+    assert (calc["rows"][0]["term"], calc["rows"][0]["section"], calc["rows"][0]["rate_percent"]) == (
+        "LTCG",
+        "112",
+        "12.5",
+    )
+
+    pre_2018_listed_sgb = {
+        "id": "bug5-listed-sgb-pre-2018-rate",
+        "title": "Listed SGB redeemed before 1 Apr 2018 uses 10% s.112(1) cap",
+        "rules": ["sgb-redemption-exemption"],
+        "financial_year": "2017-18",
+        "inputs": {
+            "people": [{"pan": "ABCDE1234F", "name": "Test Person"}],
+            "accounts": [
+                {
+                    "id": "demat",
+                    "pan": "ABCDE1234F",
+                    "kind": "demat",
+                    "institution": "CDSL",
+                    "number": "1208160012345678",
+                }
+            ],
+            "instruments": [
+                {
+                    "id": "SGB2016",
+                    "kind": "sgb",
+                    "name": "SGB 2016-17 Series I",
+                    "isin": "IN0020160012",
+                    "facts": {
+                        "sgb_series": "2016-17 Series I",
+                        "sgb_issue_date": "2016-08-05",
+                        "sgb_maturity_date": "2024-08-05",
+                    },
+                }
+            ],
+            "transactions": [
+                {
+                    "id": "t1",
+                    "date": "2016-08-05",
+                    "account": "demat",
+                    "instrument": "SGB2016",
+                    "type": "BUY",
+                    "units": "10",
+                    "amount": "31190.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t2",
+                    "date": "2018-03-15",
+                    "account": "demat",
+                    "instrument": "SGB2016",
+                    "type": "REDEMPTION",
+                    "units": "10",
+                    "amount": "41190.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+    calc_pre18, _ = _assert_oracle_matches_app(pre_2018_listed_sgb, tmp_path)
+    assert (calc_pre18["rows"][0]["term"], calc_pre18["rows"][0]["section"], calc_pre18["rows"][0]["rate_percent"]) == (
+        "LTCG",
+        "112",
+        "10",
+    )
+
+    missing_maturity = {
+        "id": "bug8-sgb-missing-maturity",
+        "title": "Primary SGB redeemed from Apr 2026 without maturity date is UNKNOWN",
+        "rules": ["sgb-redemption-exemption"],
+        "financial_year": "2026-27",
+        "inputs": {
+            "people": [{"pan": "ABCDE1234F", "name": "Test Person"}],
+            "accounts": [
+                {"id": "demat", "pan": "ABCDE1234F", "kind": "demat", "institution": "CDSL", "number": "1201"}
+            ],
+            "instruments": [
+                {
+                    "id": "SGBNOMAT",
+                    "kind": "sgb",
+                    "name": "SGB Missing Maturity",
+                    "isin": "IN0020200012",
+                    "facts": {"sgb_issue_date": "2020-04-28"},
+                }
+            ],
+            "transactions": [
+                {
+                    "id": "t1",
+                    "date": "2020-04-28",
+                    "account": "demat",
+                    "instrument": "SGBNOMAT",
+                    "type": "SGB_ISSUE",
+                    "units": "10",
+                    "amount": "46390.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t2",
+                    "date": "2026-06-01",
+                    "account": "demat",
+                    "instrument": "SGBNOMAT",
+                    "type": "SGB_MATURITY",
+                    "units": "10",
+                    "amount": "70000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+    calc_nomat, _ = _assert_oracle_matches_app(missing_maturity, tmp_path)
+    assert calc_nomat["rows"][0]["term"] == "UNKNOWN"
+    assert calc_nomat["rows"][0]["cost"] == "46390.00"
+    assert calc_nomat["rows"][0]["gain"] is None
+
+
+def test_etf_pre_2022_and_post_ex_date_bonus_stripping(tmp_path: Path) -> None:
+    etf_pre_2022 = {
+        "id": "bug3-etf-pre-2022-bonus-stripping",
+        "title": "ETF units were covered by s.94(8) before FY 2022-23",
+        "rules": ["bonus-stripping"],
+        "financial_year": "2021-22",
+        "inputs": {
+            "people": [{"pan": "ABCDE1234F", "name": "Test Person"}],
+            "accounts": [
+                {"id": "demat", "pan": "ABCDE1234F", "kind": "demat", "institution": "CDSL", "number": "1201"}
+            ],
+            "instruments": [
+                {
+                    "id": "ETFBS",
+                    "kind": "etf",
+                    "name": "Pre-2022 Equity ETF",
+                    "isin": "INF000A01093",
+                    "facts": {"listed": True, "fund_class": "equity_oriented"},
+                }
+            ],
+            "transactions": [
+                {
+                    "id": "t1",
+                    "date": "2021-04-10",
+                    "account": "demat",
+                    "instrument": "ETFBS",
+                    "type": "BUY",
+                    "units": "100",
+                    "amount": "100000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t2",
+                    "date": "2021-08-10",
+                    "account": "demat",
+                    "instrument": "ETFBS",
+                    "type": "SELL",
+                    "units": "100",
+                    "amount": "70000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [
+                {
+                    "id": "c1",
+                    "instrument": "ETFBS",
+                    "kind": "BONUS",
+                    "ex_date": "2021-05-14",
+                    "record_date": "2021-05-15",
+                    "allotment_date": "2021-05-20",
+                    "ratio": "1:1",
+                    "resulting_instrument": None,
+                    "cost_share_percent": None,
+                }
+            ],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+    calc_etf, _ = _assert_oracle_matches_app(etf_pre_2022, tmp_path)
+    assert calc_etf["rows"][0]["gain"] == "0.00"
+    assert calc_etf["rows"][0]["loss_ignored"] == "30000.00"
+
+    post_ex_lot = {
+        "id": "bug4-bonus-stripping-post-ex-date",
+        "title": "Lot bought on ex-date (before record date) never received bonus and loss is allowed",
+        "rules": ["bonus-stripping"],
+        "financial_year": "2024-25",
+        "inputs": {
+            "people": [{"pan": "ABCDE1234F", "name": "Test Person"}],
+            "accounts": [
+                {"id": "demat", "pan": "ABCDE1234F", "kind": "demat", "institution": "CDSL", "number": "1201"}
+            ],
+            "instruments": [
+                {
+                    "id": "EXDATECO",
+                    "kind": "equity",
+                    "name": "Ex Date Strip Ltd",
+                    "isin": "INE000A01094",
+                    "facts": {"listed": True},
+                }
+            ],
+            "transactions": [
+                {
+                    "id": "t0",
+                    "date": "2023-01-10",
+                    "account": "demat",
+                    "instrument": "EXDATECO",
+                    "type": "BUY",
+                    "units": "10",
+                    "amount": "10000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t1",
+                    "date": "2024-05-14",
+                    "account": "demat",
+                    "instrument": "EXDATECO",
+                    "type": "BUY",
+                    "units": "50",
+                    "amount": "50000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t2",
+                    "date": "2024-08-10",
+                    "account": "demat",
+                    "instrument": "EXDATECO",
+                    "type": "SELL",
+                    "units": "60",
+                    "amount": "36000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [
+                {
+                    "id": "c1",
+                    "instrument": "EXDATECO",
+                    "kind": "BONUS",
+                    "ex_date": "2024-05-14",
+                    "record_date": "2024-05-15",
+                    "allotment_date": "2024-05-20",
+                    "ratio": "1:1",
+                    "resulting_instrument": None,
+                    "cost_share_percent": None,
+                }
+            ],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+    calc_ex, _ = _assert_oracle_matches_app(post_ex_lot, tmp_path)
+    t1_row = next(r for r in calc_ex["rows"] if r["bought_by"] == "t1")
+    assert Decimal(t1_row["gain"]) < Decimal("0")
+    assert t1_row.get("loss_ignored", "0.00") == "0.00"
+
+
+def test_merger_whole_share_rounding_and_pre_2020_mf_idcw_over_10l(tmp_path: Path) -> None:
+    merger_case = {
+        "id": "bug6-merger-whole-share-rounding",
+        "title": "100 shares merged at 1:3 credits 33 whole shares",
+        "rules": ["corporate-actions-and-transfers"],
+        "financial_year": "2025-26",
+        "inputs": {
+            "people": [{"pan": "ABCDE1234F", "name": "Test Person"}],
+            "accounts": [
+                {"id": "demat", "pan": "ABCDE1234F", "kind": "demat", "institution": "CDSL", "number": "1201"}
+            ],
+            "instruments": [
+                {
+                    "id": "OLDM",
+                    "kind": "equity",
+                    "name": "Old Merge Ltd",
+                    "isin": "INE000A01095",
+                    "facts": {"listed": True},
+                },
+                {
+                    "id": "NEWM",
+                    "kind": "equity",
+                    "name": "New Merge Ltd",
+                    "isin": "INE000A01096",
+                    "facts": {"listed": True},
+                },
+            ],
+            "transactions": [
+                {
+                    "id": "t1",
+                    "date": "2022-05-10",
+                    "account": "demat",
+                    "instrument": "OLDM",
+                    "type": "BUY",
+                    "units": "100",
+                    "amount": "99000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t2",
+                    "date": "2025-07-10",
+                    "account": "demat",
+                    "instrument": "NEWM",
+                    "type": "SELL",
+                    "units": "33",
+                    "amount": "165000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [
+                {
+                    "id": "c1",
+                    "instrument": "OLDM",
+                    "kind": "MERGER",
+                    "ex_date": "2024-06-01",
+                    "record_date": None,
+                    "allotment_date": None,
+                    "ratio": "1:3",
+                    "resulting_instrument": "NEWM",
+                    "cost_share_percent": None,
+                }
+            ],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+    calc_m, _ = _assert_oracle_matches_app(merger_case, tmp_path)
+    assert calc_m["rows"][0]["units"] == "33"
+    assert calc_m["totals"]["units_held"] == "0"
+
+    mf_idcw_case = {
+        "id": "bug7-pre-2020-mf-idcw-over-10l",
+        "title": "Pre-Apr-2020 MF IDCW above 10L is wholly exempt under s.10(35)",
+        "rules": ["dividends-and-interest"],
+        "financial_year": "2019-20",
+        "inputs": {
+            "people": [{"pan": "ABCDE1234F", "name": "Test Person"}],
+            "accounts": [
+                {"id": "folio", "pan": "ABCDE1234F", "kind": "mf_folio", "institution": "Example AMC", "number": "3001"}
+            ],
+            "instruments": [
+                {
+                    "id": "IDCWFD",
+                    "kind": "mutual_fund",
+                    "name": "Example Equity IDCW Fund",
+                    "isin": "INF000A01097",
+                    "facts": {"listed": False, "fund_class": "equity_oriented"},
+                }
+            ],
+            "transactions": [
+                {
+                    "id": "d1",
+                    "date": "2019-12-15",
+                    "account": "folio",
+                    "instrument": "IDCWFD",
+                    "type": "DIVIDEND",
+                    "units": "0",
+                    "amount": "1200000.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                }
+            ],
+            "corporate_actions": [],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+    calc_div, _ = _assert_oracle_matches_app(
+        mf_idcw_case,
+        tmp_path,
+        totals_keys=["exempt_dividend", "taxable_dividend"],
+    )
+    assert calc_div["totals"]["exempt_dividend"] == "1200000.00"
+    assert calc_div["totals"]["taxable_dividend"] == "0.00"
