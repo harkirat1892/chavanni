@@ -538,12 +538,12 @@ def test_export_openapi_directory_and_bad_folder_are_clean_errors(
 
 
 def test_second_web_process_has_clean_message_not_traceback(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, free_port
 ) -> None:
     cfg = _env(tmp_path, monkeypatch)
     with _single_web_process_lock(cfg):
         with pytest.raises(SystemExit) as excinfo:
-            cli_main(["web", "--port", "8799"])
+            cli_main(["web", "--port", str(free_port)])
         assert excinfo.value.code == 1
         captured = capsys.readouterr()
         assert "Traceback" not in captured.err

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -119,3 +120,11 @@ def next_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> NextMigra
         monkeypatch.setattr(module, "SCHEMA_VERSION", target)
     monkeypatch.setattr(migrate_mod, "MIGRATIONS_DIR", mig_dir)
     return NextMigration(migrations_dir=mig_dir, target_version=target)
+
+
+@pytest.fixture
+def free_port() -> int:
+    """Return an ephemeral loopback TCP port that is currently unused."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
