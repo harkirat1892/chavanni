@@ -192,7 +192,10 @@ def test_passkey_ceremonies_refuse_ip_hosts_and_status_explains_why(cfg: Config)
 
 
 def test_web_startup_prints_the_localhost_url(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    free_port: int,
 ) -> None:
     monkeypatch.setenv("CHAVANNI_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(tmp_path / "config"))
@@ -203,10 +206,10 @@ def test_web_startup_prints_the_localhost_url(
 
     monkeypatch.setattr(cli_main.uvicorn, "run", fake_run)
 
-    cli_main.main(["web", "--host", "127.0.0.1", "--port", "8799"])
+    cli_main.main(["web", "--host", "127.0.0.1", "--port", str(free_port)])
 
     out = capsys.readouterr().out
-    assert "http://localhost:8799" in out
+    assert f"http://localhost:{free_port}" in out
     assert "127.0.0.1" not in out
     assert "chavanni_localhost_startup" in seen["log_config"]["filters"]
 
