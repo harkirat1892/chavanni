@@ -554,6 +554,106 @@ def test_feed_rejects_future_or_wrong_date_rows(tmp_path: Path) -> None:
             raw_zip=z([old], "NAV_File_18122026.out"),
             today=date(2026, 12, 18),
         )
+    # Row dated after the requested file date (even if not in the future) is refused.
+    after_expected = "12/18/2026,PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001003,SBI PENSION FUND SCHEME E - TIER I POP,59.0291"
+    with pytest.raises(ValueError, match="after the requested file date"):
+        parse_nps_nav_zip(
+            z([after_expected], "NAV_File_17122026.out"),
+            expected_date=date(2026, 12, 17),
+            today=date(2026, 12, 18),
+        )
+    # Row older than the 7-day lookback window before the requested file date is refused.
+    too_old = "12/09/2026,PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001003,SBI PENSION FUND SCHEME E - TIER I POP,59.0291"
+    with pytest.raises(ValueError, match="more than 7 days"):
+        parse_nps_nav_zip(
+            z([too_old], "NAV_File_17122026.out"),
+            expected_date=date(2026, 12, 17),
+            today=date(2026, 12, 18),
+        )
+    # Non-standard filename without expected_date still rejects dates spanning > 7 days.
+    span_rows = [
+        "12/09/2026,PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001003,SBI PENSION FUND SCHEME E - TIER I POP,58.0000",
+        "12/17/2026,PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001007,SBI PENSION FUND SCHEME C - TIER I POP,41.0000",
+    ]
+    with pytest.raises(ValueError, match="span more than 7 days"):
+        parse_nps_nav_zip(z(span_rows, "custom.out"), today=date(2026, 12, 18))
+
+
+def test_feed_accepts_mixed_row_dates_within_lookback_and_stores_each_under_its_own_date(
+    tmp_path: Path,
+) -> None:
+    cfg = _cfg(tmp_path)
+    client = _client(cfg)
+    inst_e = _contribute(
+        client,
+        scheme_code="SM003001",
+        manager="LIC Pension Fund Limited",
+        asset_class="E",
+        name="LIC NPS Scheme E",
+    ).json()["instrument_id"]
+    inst_c = _contribute(
+        client,
+        scheme_code="SM001007",
+        manager="SBI Pension Funds",
+        asset_class="C",
+        name="SBI NPS Scheme C",
+    ).json()["instrument_id"]
+
+    # Mirrors real Protean CRA daily files (e.g. NAV_File_23122026.zip) where some PFM schemes
+    # carry both prior-day and current-day rows, or only a prior-day row within the lookback window.
+    mixed_rows = [
+        "12/17/2026,PFM003,LIC PENSION FUND LIMITED,SM003001,LIC PENSION FUND SCHEME - CENTRAL GOVT,50.2352",
+        "12/18/2026,PFM003,LIC PENSION FUND LIMITED,SM003001,LIC PENSION FUND SCHEME - CENTRAL GOVT,50.3001",
+        "12/17/2026,PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001007,SBI PENSION FUND SCHEME C - TIER I POP,41.4855",
+    ]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("NAV_File_18122026.out", "\n".join(mixed_rows) + "\n")
+    archive = buf.getvalue()
+
+    parsed = parse_nps_nav_zip(archive, expected_date=date(2026, 12, 18), today=date(2026, 12, 18))
+    assert [(r.scheme_code, r.nav_date, r.nav) for r in parsed] == [
+        ("SM003001", date(2026, 12, 17), Decimal("50.2352")),
+        ("SM003001", date(2026, 12, 18), Decimal("50.3001")),
+        ("SM001007", date(2026, 12, 17), Decimal("41.4855")),
+    ]
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        res = sync_nps_nav(conn, raw_zip=archive, today=date(2026, 12, 18))
+        assert res["parsed_rows"] == 3
+        assert res["schemes_matched"] == 2
+        assert res["prices_upserted"] == 3
+        assert res["data_date"] == "2026-12-18"
+        stored = [
+            (r["instrument_id"], r["as_of"], r["price"])
+            for r in conn.execute(
+                "SELECT instrument_id, as_of, price FROM prices ORDER BY instrument_id, as_of"
+            )
+        ]
+        assert stored == [
+            (inst_e, "2026-12-17", "50.2352"),
+            (inst_e, "2026-12-18", "50.3001"),
+            (inst_c, "2026-12-17", "41.4855"),
+        ]
+
+        # Conflicting duplicate NAV for the SAME (scheme_code, nav_date) is still rejected.
+        conflict_buf = io.BytesIO()
+        with zipfile.ZipFile(conflict_buf, "w") as zf:
+            zf.writestr(
+                "NAV_File_18122026.out",
+                "\n".join(
+                    mixed_rows
+                    + [
+                        "12/17/2026,PFM003,LIC PENSION FUND LIMITED,SM003001,LIC PENSION FUND SCHEME - CENTRAL GOVT,50.9999",
+                    ]
+                )
+                + "\n",
+            )
+        with pytest.raises(ValueError, match="conflicting duplicate NAV"):
+            sync_nps_nav(conn, raw_zip=conflict_buf.getvalue(), today=date(2026, 12, 18))
+    finally:
+        conn.close()
 
 
 def connect_rw_path(tmp_path: Path):
