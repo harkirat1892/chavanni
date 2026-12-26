@@ -71,6 +71,32 @@ def read_marker(folder: Path) -> dict[str, Any] | None:
     return data
 
 
+def _write_json_atomic(target: Path, payload: dict[str, object]) -> None:
+    data = (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+    try:
+        try:
+            # Loop until all bytes are written so POSIX short writes cannot truncate JSON.
+            offset = 0
+            while offset < len(data):
+                written = os.write(fd, data[offset:])
+                if written <= 0:
+                    raise OSError(f"short write while writing {tmp.name}")
+                offset += written
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    fsync_dir(target.parent)
+
+
 def write_marker(folder: Path, install_id: str) -> None:
     """Write/refresh the folder marker; only called when the user saves and confirms the setting."""
     payload = {
@@ -79,16 +105,7 @@ def write_marker(folder: Path, install_id: str) -> None:
         "installation_id": install_id,
         "created_at": datetime.now(UTC).isoformat(),
     }
-    target = marker_path(folder)
-    tmp = folder / f".{MARKER_FILENAME}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
-    try:
-        os.write(fd, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, target)
-    fsync_dir(folder)
+    _write_json_atomic(marker_path(folder), payload)
 
 
 def marker_problem(folder: Path, config: Config) -> str | None:
@@ -278,16 +295,7 @@ def write_second_copy_metadata(
         "sha256": _file_sha256(db_path),
         "written_at": datetime.now(UTC).isoformat(),
     }
-    meta = copy_meta_path(db_path)
-    tmp = meta.with_name(f".{meta.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
-    try:
-        os.write(fd, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, meta)
-    fsync_dir(db_path.parent)
+    _write_json_atomic(copy_meta_path(db_path), payload)
 
 
 def read_second_copy_metadata(db_path: Path) -> dict[str, Any] | None:

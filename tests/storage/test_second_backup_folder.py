@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import stat
 from pathlib import Path
 
@@ -315,3 +317,60 @@ def test_settings_mcp_command_names_the_project_folder(tmp_path: Path) -> None:
     project = Path(__file__).resolve().parents[2]
     assert (project / "pyproject.toml").is_file()
     assert command == f"uv run --directory {project} chavanni mcp"
+
+
+@pytest.mark.parametrize(
+    ("failing_fn", "err"),
+    [
+        ("write", OSError(28, "No space left on device")),
+        ("fsync", OSError(28, "No space left on device")),
+        ("replace", OSError(13, "Permission denied")),
+    ],
+)
+def test_write_json_atomic_cleans_up_temp_file_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failing_fn: str,
+    err: OSError,
+) -> None:
+    from chavanni.core.backup_folders import _write_json_atomic
+
+    target = tmp_path / ".chavanni-backup-folder"
+    target.write_text('{"existing": true}\n', encoding="utf-8")
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        raise err
+
+    monkeypatch.setattr(os, failing_fn, _fail)
+
+    with pytest.raises(OSError) as exc_info:
+        _write_json_atomic(target, {"format": 1, "app": "chavanni"})
+
+    assert exc_info.value is err
+    assert list(tmp_path.glob(".*.tmp")) == []
+    assert target.read_text(encoding="utf-8") == '{"existing": true}\n'
+
+
+def test_write_json_atomic_handles_short_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chavanni.core.backup_folders import _write_json_atomic
+
+    target = tmp_path / ".chavanni-backup-folder"
+    payload = {"app": "chavanni", "format": 1, "installation_id": "abc-123-short-write"}
+    real_write = os.write
+    calls = 0
+
+    def _short_write(fd: int, data: bytes | bytearray | memoryview) -> int:
+        nonlocal calls
+        calls += 1
+        return real_write(fd, bytes(data)[:5])
+
+    monkeypatch.setattr(os, "write", _short_write)
+
+    _write_json_atomic(target, payload)
+
+    assert calls > 1
+    assert list(tmp_path.glob(".*.tmp")) == []
+    assert json.loads(target.read_text(encoding="utf-8")) == payload
